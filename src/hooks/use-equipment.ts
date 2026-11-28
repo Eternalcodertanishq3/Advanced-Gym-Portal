@@ -1,5 +1,9 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getEquipment, markEquipmentUnderMaintenance } from "@/actions/admin/equipment-actions";
+import {
+  getEquipment,
+  markEquipmentUnderMaintenance,
+  resolveEquipmentMaintenance,
+} from "@/actions/admin/equipment-actions";
 
 export function useEquipment(page = 1, limit = 10, search = "") {
   const queryClient = useQueryClient();
@@ -24,5 +28,16 @@ export function useEquipment(page = 1, limit = 10, search = "") {
     },
   });
 
-  return { ...query, setMaintenance };
+  const resolveMaintenance = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await resolveEquipmentMaintenance(id);
+      if (!res.success) throw new Error(res.error as string);
+      return res.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["equipment"] });
+    },
+  });
+
+  return { ...query, setMaintenance, resolveMaintenance };
 }

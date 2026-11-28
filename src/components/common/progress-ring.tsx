@@ -23,7 +23,6 @@ export function ProgressRing({
   label,
   className,
 }: ProgressRingProps) {
-  // Ensure progress is between 0 and 100
   const safeProgress = Math.min(Math.max(progress, 0), 100);
 
   const radius = (size - strokeWidth) / 2;
@@ -31,33 +30,38 @@ export function ProgressRing({
   const offset = circumference - (safeProgress / 100) * circumference;
 
   const colorMap = {
-    gold: "text-gold-400",
-    green: "text-neon-green",
-    cyan: "text-electric-cyan",
-    orange: "text-orange-400",
+    gold: "text-gold-500 dark:text-gold-400",
+    green: "text-success dark:text-neon-green",
+    cyan: "text-info dark:text-electric-cyan",
+    orange: "text-brand-orange",
     crimson: "text-crimson",
   };
 
   const strokeColorMap = {
-    gold: "stroke-gold-400",
-    green: "stroke-neon-green",
-    cyan: "stroke-electric-cyan",
-    orange: "stroke-orange-400",
+    gold: "stroke-gold-500 dark:stroke-gold-400",
+    green: "stroke-success dark:stroke-neon-green",
+    cyan: "stroke-info dark:stroke-electric-cyan",
+    orange: "stroke-brand-orange",
     crimson: "stroke-crimson",
   };
 
   return (
     <div
+      role="progressbar"
+      aria-valuenow={safeProgress}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label || "Progress"}
       className={cn("relative flex flex-col items-center justify-center", className)}
       style={{ width: size, height: size }}
     >
-      <svg width={size} height={size} className="-rotate-90 transform">
+      <svg width={size} height={size} className="-rotate-90 transform" aria-hidden="true">
         {/* Background track */}
         <circle
           cx={size / 2}
           cy={size / 2}
           r={radius}
-          className="stroke-white/10"
+          className="stroke-muted"
           strokeWidth={strokeWidth}
           fill="transparent"
         />
@@ -72,7 +76,7 @@ export function ProgressRing({
           strokeDasharray={circumference}
           initial={{ strokeDashoffset: circumference }}
           animate={{ strokeDashoffset: offset }}
-          transition={{ duration: 1.5, ease: "easeOut" }}
+          transition={{ duration: 1.2, ease: "easeOut" }}
           strokeLinecap="round"
         />
       </svg>
@@ -83,8 +87,8 @@ export function ProgressRing({
           <motion.span
             initial={{ opacity: 0, scale: 0.8 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ delay: 0.5, duration: 0.5 }}
-            className={cn("font-mono text-xl font-bold", colorMap[color])}
+            transition={{ delay: 0.3, duration: 0.4 }}
+            className={cn("font-mono text-xl font-bold tabular-nums", colorMap[color])}
           >
             {safeProgress}%
           </motion.span>
@@ -93,8 +97,8 @@ export function ProgressRing({
           <motion.span
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            transition={{ delay: 0.8, duration: 0.5 }}
-            className="mt-1 text-[10px] uppercase tracking-wider text-white/40"
+            transition={{ delay: 0.5, duration: 0.4 }}
+            className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground"
           >
             {label}
           </motion.span>

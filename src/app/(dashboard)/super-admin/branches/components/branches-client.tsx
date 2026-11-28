@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/ui/data-table";
 import { Building2, Plus, MapPin, MoreHorizontal, Trash2 } from "lucide-react";
@@ -24,6 +25,7 @@ interface Props {
 }
 
 export function BranchesClient({ branches }: Props) {
+  const router = useRouter();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
 
@@ -109,8 +111,7 @@ export function BranchesClient({ branches }: Props) {
                 if (res.success) {
                   const { toast } = await import("sonner");
                   toast.success("Branch closed successfully!");
-                  // We might need to refresh the page or the data
-                  window.location.reload();
+                  router.refresh();
                 }
               }
             }}

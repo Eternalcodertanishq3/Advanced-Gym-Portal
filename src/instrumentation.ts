@@ -1,6 +1,11 @@
+import * as Sentry from "@sentry/nextjs";
+
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    // In production, boot up custom OpenTelemetry exporters here if configured
-    // e.g. import('./otel-node')
+    await import("../sentry.server.config");
+  } else if (process.env.NEXT_RUNTIME === "edge") {
+    await import("../sentry.edge.config");
   }
 }
+
+export const onRequestError = Sentry.captureRequestError;

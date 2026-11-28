@@ -905,11 +905,18 @@ export const SESSION_DURATION_MINUTES = 60;
 export const SECURITY = {
   BCRYPT_ROUNDS: 12, // 2026 standard
   DEFAULT_TEMP_PASSWORD: () => {
-    const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let pwd = "";
-    for (let i = 0; i < 10; i++) {
-      pwd += chars.charAt(Math.floor(Math.random() * chars.length));
+    const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
+    const length = 14;
+    const randomValues = new Uint32Array(length);
+    if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(randomValues);
+    } else {
+      throw new Error("Secure cryptographic RNG unavailable");
     }
-    return pwd + "!A1";
+    let pwd = "";
+    for (let i = 0; i < length; i++) {
+      pwd += chars.charAt(randomValues[i] % chars.length);
+    }
+    return pwd + "!Aa1";
   },
 } as const;

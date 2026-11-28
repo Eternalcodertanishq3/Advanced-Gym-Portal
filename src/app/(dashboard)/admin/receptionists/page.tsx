@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import { formatDate, getInitials, getAvatarColor, cn, formatCurrency } from "@/lib/utils";
 import { useReceptionists } from "@/hooks/use-receptionists";
+import { updateReceptionist } from "@/actions/admin/receptionist-actions";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { useDebounce } from "@/hooks/use-debounce";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,14 +44,43 @@ import { useState } from "react";
 
 export default function ReceptionistsPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search, 500);
   const [page, setPage] = useState(1);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const limit = 10;
 
   const { data, isLoading } = useReceptionists(page, limit, debouncedSearch);
   const receptionists = (data as any)?.data || data || [];
   const meta = (data as any)?.meta;
+
+  const handleDeactivateStaff = async (rec: any) => {
+    const fullName =
+      `${rec.user?.firstName || ""} ${rec.user?.lastName || ""}`.trim() || "this staff member";
+    if (
+      !window.confirm(
+        `Deactivate ${fullName}? They will no longer appear active on front-desk duty.`,
+      )
+    ) {
+      return;
+    }
+    setRemovingId(rec.id);
+    try {
+      const res = await updateReceptionist(rec.id, { isActive: false });
+      if (res.success) {
+        toast.success(`${fullName} deactivated`);
+        queryClient.invalidateQueries({ queryKey: ["receptionists"] });
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to deactivate receptionist");
+      }
+    } catch {
+      toast.error("Failed to update staff status");
+    } finally {
+      setRemovingId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -186,9 +218,13 @@ export default function ReceptionistsPage() {
                       <TableCell>
                         <Badge
                           variant="outline"
-                          className="border-green-200 bg-green-100 text-green-800"
+                          className={
+                            rec.isActive === false
+                              ? "border-red-200 bg-red-100 text-red-800"
+                              : "border-green-200 bg-green-100 text-green-800"
+                          }
                         >
-                          Active
+                          {rec.isActive === false ? "Inactive" : "Active"}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right">
@@ -203,12 +239,17 @@ export default function ReceptionistsPage() {
                             className="border-surface-sunken bg-surface-card"
                           >
                             <DropdownMenuItem
-                              onClick={() => router.push(`/admin/receptionists/${rec.id}`)}
+                              onClick={() => router.push(`/admin/receptionists/${rec.id}/edit`)}
                             >
                               <Edit className="mr-2 h-4 w-4" /> Edit Details
                             </DropdownMenuItem>
-                            <DropdownMenuItem className="text-red-600 focus:bg-red-50 focus:text-red-700">
-                              <Trash2 className="mr-2 h-4 w-4" /> Remove Staff
+                            <DropdownMenuItem
+                              disabled={removingId === rec.id || rec.isActive === false}
+                              onClick={() => handleDeactivateStaff(rec)}
+                              className="text-red-600 focus:bg-red-50 focus:text-red-700"
+                            >
+                              <Trash2 className="mr-2 h-4 w-4" />
+                              {removingId === rec.id ? "Deactivating..." : "Remove Staff"}
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>

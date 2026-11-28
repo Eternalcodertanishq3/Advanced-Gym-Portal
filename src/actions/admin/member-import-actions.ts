@@ -1,10 +1,12 @@
 "use server";
 
 import { prisma as db } from "@/lib/prisma";
-import { Role, UserStatus, MemberStatus, Gender, Prisma } from "@prisma/client";
+import { Role, UserStatus, MemberStatus, Gender } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { auth } from "@/auth";
 import { SECURITY } from "@/lib/constants";
+import { withTenantRLS } from "@/lib/rls";
+import { revalidatePath } from "next/cache";
 
 export type ImportMemberData = {
   firstName: string;
@@ -20,15 +22,37 @@ export type ImportMemberData = {
   pincode?: string;
 };
 
-const BATCH_SIZE = 100; // Optimal batch size for Prisma transactions
+const BATCH_SIZE = 100;
 
 export async function bulkImportMembers(data: ImportMemberData[], branchId: string) {
   const session = await auth();
-  if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
+  if (
+    !session?.user?.id ||
+    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
+  ) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    // 1. Pre-hash default password to save CPU cycles during the loop
+    const tenantId = session.user.tenantId || null;
+
+    if (branchId) {
+      const branch = await db.branch.findUnique({
+        where: { id: branchId },
+        select: { id: true, tenantId: true },
+      });
+      if (!branch) {
+        return { success: false, error: "Selected branch not found" };
+      }
+      if (
+        session.user.role !== "SUPER_ADMIN" &&
+        tenantId &&
+        branch.tenantId &&
+        branch.tenantId !== tenantId
+      ) {
+        return { success: false, error: "Forbidden: Branch does not belong to your gym" };
+      }
+    }
+
     const defaultPassword = await bcrypt.hash(
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
@@ -42,14 +66,33 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
       errors: [] as string[],
     };
 
-    // 2. Process in batches to prevent timeouts and memory overflow
     for (let i = 0; i < data.length; i += BATCH_SIZE) {
       const batch = data.slice(i, i + BATCH_SIZE);
 
-      await db.$transaction(async (tx) => {
+      const candidateEmails = batch
+        .map((r) => r.email?.trim().toLowerCase())
+        .filter(Boolean) as string[];
+      const candidatePhones = batch.map((r) => r.phone?.trim()).filter(Boolean) as string[];
+
+      await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+        const existingUsers = await tx.user.findMany({
+          where: {
+            OR: [
+              ...(candidateEmails.length > 0 ? [{ email: { in: candidateEmails } }] : []),
+              ...(candidatePhones.length > 0 ? [{ phone: { in: candidatePhones } }] : []),
+            ],
+          },
+          select: { email: true, phone: true },
+        });
+        const knownEmails = new Set(
+          existingUsers.map((u: { email: string }) => u.email.toLowerCase()),
+        );
+        const knownPhones = new Set(
+          existingUsers.map((u: { phone: string | null }) => u.phone).filter(Boolean),
+        );
+
         for (const item of batch) {
           try {
-            // 3. Clean and Validate Data
             const email = item.email?.trim().toLowerCase();
             const firstName = item.firstName?.trim();
             const lastName = item.lastName?.trim();
@@ -63,38 +106,25 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
               continue;
             }
 
-            // Gender Normalization
+            if (knownEmails.has(email) || (phone && knownPhones.has(phone))) {
+              results.duplicates++;
+              continue;
+            }
+
             let gender: Gender | null = null;
             if (item.gender) {
               const cleanGender = item.gender.toString().trim().toUpperCase();
               if (cleanGender === "MALE" || cleanGender === "M") gender = Gender.MALE;
               else if (cleanGender === "FEMALE" || cleanGender === "F") gender = Gender.FEMALE;
-              else if (cleanGender === "OTHER" || cleanGender === "O") gender = Gender.OTHER;
-              else gender = Gender.OTHER; // Default to OTHER for unrecognized values
+              else gender = Gender.OTHER;
             }
 
-            // Safe Date Parsing
-            let dob = null;
+            let dob: Date | null = null;
             if (item.dateOfBirth) {
               const parsedDate = new Date(item.dateOfBirth);
-              if (!isNaN(parsedDate.getTime())) {
-                dob = parsedDate;
-              }
+              if (!isNaN(parsedDate.getTime())) dob = parsedDate;
             }
 
-            // Check for existing user
-            const existingUser = await tx.user.findFirst({
-              where: {
-                OR: [{ email }, ...(phone ? [{ phone }] : [])],
-              },
-            });
-
-            if (existingUser) {
-              results.duplicates++;
-              continue;
-            }
-
-            // Create User and Member in one transaction
             await tx.user.create({
               data: {
                 email,
@@ -104,11 +134,13 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
                 lastName,
                 role: Role.MEMBER,
                 status: UserStatus.ACTIVE,
-                branchId: branchId,
+                branchId,
+                tenantId,
                 passwordResetRequired: true,
                 member: {
                   create: {
-                    gender: gender,
+                    tenantId,
+                    gender,
                     dateOfBirth: dob,
                     bloodGroup: item.bloodGroup?.trim(),
                     address: item.address?.trim(),
@@ -122,6 +154,8 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
               },
             });
 
+            knownEmails.add(email);
+            if (phone) knownPhones.add(phone);
             results.success++;
           } catch (err: any) {
             results.failed++;
@@ -131,29 +165,27 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
       });
     }
 
-    // 4. Create single audit log for the entire operation (Smarter & Light)
     try {
-      const session = await auth();
-      if (session?.user?.id) {
-        await db.auditLog.create({
-          data: {
-            userId: session.user.id,
-            action: "IMPORT",
-            entityType: "MEMBER_BATCH",
-            newValue: {
-              total: results.total,
-              success: results.success,
-              failed: results.failed,
-              duplicates: results.duplicates,
-              branchId: branchId,
-            },
+      await db.auditLog.create({
+        data: {
+          userId: session.user.id,
+          tenantId,
+          action: "IMPORT",
+          entityType: "MEMBER_BATCH",
+          newValue: {
+            total: results.total,
+            success: results.success,
+            failed: results.failed,
+            duplicates: results.duplicates,
+            branchId,
           },
-        });
-      }
+        },
+      });
     } catch (logErr) {
       console.error("Failed to create audit log for import:", logErr);
     }
 
+    revalidatePath("/admin/members");
     return { success: true, results };
   } catch (error: unknown) {
     console.error("Bulk import failed:", error);

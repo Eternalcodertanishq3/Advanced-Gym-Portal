@@ -10,8 +10,9 @@ interface UseWebcamOptions {
 
 /**
  * 📷 GYMFLOW — Leak-Free Webcam & Scanner Hook
- * Implements strict memory and MediaStream track garbage collection
- * to prevent Out-Of-Memory (OOM) crashes during continuous kiosk operation.
+ * Uses a single reusable BarcodeDetector instance with an html5-qrcode fallback
+ * for browsers without BarcodeDetector (Safari/iOS/Firefox), plus stable callback refs
+ * so state updates in callers never restart the camera stream.
  */
 export function useWebcamQR({
   onScan,
@@ -28,6 +29,14 @@ export function useWebcamQR({
   const animationFrameRef = useRef<number | null>(null);
   const lastScanTimeRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
+  const isDetectingRef = useRef<boolean>(false);
+  const detectorRef = useRef<any>(null);
+  const fallbackScannerRef = useRef<any>(null);
+  const onScanRef = useRef(onScan);
+
+  useEffect(() => {
+    onScanRef.current = onScan;
+  }, [onScan]);
 
   // Stop and clean up all media tracks and animation frames
   const stopStream = useCallback(() => {
@@ -50,6 +59,8 @@ export function useWebcamQR({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+
+    isDetectingRef.current = false;
 
     if (isMountedRef.current) {
       setIsActive(false);
@@ -92,17 +103,26 @@ export function useWebcamQR({
         await videoRef.current.play();
       }
 
-      // Initialize persistent reusable canvas to prevent GC pressure
       if (!canvasRef.current && typeof document !== "undefined") {
-        const canvas = document.createElement("canvas");
-        canvasRef.current = canvas;
+        canvasRef.current = document.createElement("canvas");
+      }
+
+      // Initialize BarcodeDetector once if supported
+      if (!detectorRef.current && typeof window !== "undefined" && "BarcodeDetector" in window) {
+        try {
+          detectorRef.current = new (window as any).BarcodeDetector({
+            formats: ["qr_code"],
+          });
+        } catch {
+          detectorRef.current = null;
+        }
       }
 
       // Scanning loop
       const scanLoop = (timestamp: number) => {
         if (!isMountedRef.current || !streamRef.current) return;
 
-        if (timestamp - lastScanTimeRef.current >= scanIntervalMs) {
+        if (timestamp - lastScanTimeRef.current >= scanIntervalMs && !isDetectingRef.current) {
           lastScanTimeRef.current = timestamp;
 
           const video = videoRef.current;
@@ -117,25 +137,53 @@ export function useWebcamQR({
               }
               ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-              // Hook point for jsQR / BarcodeDetector API if available
-              if (typeof window !== "undefined" && "BarcodeDetector" in window) {
-                try {
-                  const barcodeDetector = new (window as any).BarcodeDetector({
-                    formats: ["qr_code"],
+              if (detectorRef.current) {
+                isDetectingRef.current = true;
+                detectorRef.current
+                  .detect(canvas)
+                  .then((barcodes: any[]) => {
+                    if (barcodes && barcodes.length > 0 && onScanRef.current) {
+                      onScanRef.current(barcodes[0].rawValue);
+                    }
+                  })
+                  .catch(() => {
+                    // Ignored scanning frame error
+                  })
+                  .finally(() => {
+                    isDetectingRef.current = false;
                   });
-                  barcodeDetector
-                    .detect(canvas)
-                    .then((barcodes: any[]) => {
-                      if (barcodes && barcodes.length > 0 && onScan) {
-                        onScan(barcodes[0].rawValue);
+              } else {
+                // Fallback for Safari/iOS/Firefox using html5-qrcode
+                isDetectingRef.current = true;
+                canvas.toBlob(
+                  async (blob) => {
+                    try {
+                      if (!blob || !isMountedRef.current) return;
+                      if (!fallbackScannerRef.current) {
+                        const { Html5Qrcode } = await import("html5-qrcode");
+                        let container = document.getElementById("__qr_fallback_reader");
+                        if (!container) {
+                          container = document.createElement("div");
+                          container.id = "__qr_fallback_reader";
+                          container.style.display = "none";
+                          document.body.appendChild(container);
+                        }
+                        fallbackScannerRef.current = new Html5Qrcode("__qr_fallback_reader");
                       }
-                    })
-                    .catch(() => {
-                      // Ignored scanning frame error
-                    });
-                } catch {
-                  // Fallback or unsupported format
-                }
+                      const file = new File([blob], "frame.jpg", { type: "image/jpeg" });
+                      const decoded = await fallbackScannerRef.current.scanFile(file, false);
+                      if (decoded && onScanRef.current) {
+                        onScanRef.current(decoded);
+                      }
+                    } catch {
+                      // No QR code found in this frame
+                    } finally {
+                      isDetectingRef.current = false;
+                    }
+                  },
+                  "image/jpeg",
+                  0.7,
+                );
               }
             }
           }
@@ -152,7 +200,7 @@ export function useWebcamQR({
       setHasPermission(false);
       stopStream();
     }
-  }, [facingMode, onScan, scanIntervalMs, stopStream]);
+  }, [facingMode, scanIntervalMs, stopStream]);
 
   // Teardown lifecycle listener
   useEffect(() => {
@@ -161,6 +209,7 @@ export function useWebcamQR({
       isMountedRef.current = false;
       stopStream();
       canvasRef.current = null;
+      detectorRef.current = null;
     };
   }, [stopStream]);
 

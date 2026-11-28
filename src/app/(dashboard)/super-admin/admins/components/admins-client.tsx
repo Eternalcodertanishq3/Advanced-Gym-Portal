@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/ui/data-table";
 import {
@@ -32,6 +33,7 @@ interface Props {
 }
 
 export function AdminsClient({ staff }: Props) {
+  const router = useRouter();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState<StaffMember | null>(null);
 
@@ -146,7 +148,7 @@ export function AdminsClient({ staff }: Props) {
                 if (res.success) {
                   const { toast } = await import("sonner");
                   toast.success("Staff member deactivated successfully!");
-                  window.location.reload();
+                  router.refresh();
                 }
               }
             }}

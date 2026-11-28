@@ -1,12 +1,11 @@
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Dumbbell, ArrowLeft, Plus } from "lucide-react";
+import { Dumbbell, ArrowLeft } from "lucide-react";
 import Link from "next/link";
+import { CreateWorkoutForm } from "./components/create-workout-form";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +17,36 @@ export default async function TrainerCreateWorkoutPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+  const trainer =
+    session.user.role === "TRAINER"
+      ? await prisma.trainer.findUnique({
+          where: { userId: session.user.id },
+          select: { id: true },
+        })
+      : null;
+
+  const rawMembers = await prisma.member.findMany({
+    where: {
+      ...tenantFilter,
+      deletedAt: null,
+      status: "ACTIVE",
+      ...(trainer ? { trainerId: trainer.id } : {}),
+    },
+    take: 100,
+    include: {
+      user: { select: { firstName: true, lastName: true } },
+    },
+    orderBy: { joinDate: "desc" },
+  });
+
+  const members = rawMembers.map((m) => ({
+    id: m.id,
+    name: `${m.user.firstName} ${m.user.lastName}`.trim(),
+  }));
 
   return (
     <div className="flex max-w-4xl flex-col gap-6 p-6">
@@ -45,43 +72,7 @@ export default async function TrainerCreateWorkoutPage() {
           <CardDescription>Enter plan details and target training frequency</CardDescription>
         </CardHeader>
         <CardContent>
-          <form className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="planName">Workout Routine Title</Label>
-              <Input
-                id="planName"
-                placeholder="e.g. 12-Week Hypertrophy Strength Phase 1"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="daysPerWeek">Training Days Per Week</Label>
-                <Input id="daysPerWeek" type="number" min="1" max="7" defaultValue="4" />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="level">Difficulty Level</Label>
-                <Input id="level" placeholder="Intermediate / Advanced" />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="description">Routine Overview & Guidelines</Label>
-              <Textarea
-                id="description"
-                placeholder="Instructions for warm-up, progressive overload, and rest periods..."
-                rows={4}
-              />
-            </div>
-
-            <div className="pt-2">
-              <Button type="button" className="w-full gap-2 sm:w-auto">
-                <Plus className="h-4 w-4" />
-                Save & Assign to Client
-              </Button>
-            </div>
-          </form>
+          <CreateWorkoutForm members={members} />
         </CardContent>
       </Card>
     </div>

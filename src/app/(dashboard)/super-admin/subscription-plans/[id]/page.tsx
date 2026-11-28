@@ -14,7 +14,7 @@ interface PageProps {
 export default async function SuperAdminPlanDetailPage({ params }: PageProps) {
   const session = await auth();
   if (!session?.user || session.user.role !== "SUPER_ADMIN") {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
   const { id } = await params;

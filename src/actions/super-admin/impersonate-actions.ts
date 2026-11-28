@@ -1,9 +1,13 @@
 "use server";
 
-import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { cookies } from "next/headers";
-import { recordAudit } from "@/lib/action-utils";
+import {
+  recordAudit,
+  verifyActiveSession,
+  signHmacToken,
+  verifyHmacToken,
+} from "@/lib/action-utils";
 
 /**
  * ═══════════════════════════════════════════════════════════════
@@ -12,28 +16,65 @@ import { recordAudit } from "@/lib/action-utils";
  */
 
 export async function impersonateUser(targetUserId: string) {
-  const session = await auth();
-  if (!session?.user || (session.user.role !== "SUPER_ADMIN" && session.user.role !== "ADMIN")) {
+  let actor: Awaited<ReturnType<typeof verifyActiveSession>>;
+  try {
+    actor = await verifyActiveSession();
+  } catch {
     return { success: false, error: "Unauthorized: Access Denied" };
   }
 
+  if (actor.role !== "SUPER_ADMIN" && actor.role !== "ADMIN") {
+    return { success: false, error: "Unauthorized: Access Denied" };
+  }
+
+  if (!targetUserId || typeof targetUserId !== "string") {
+    return { success: false, error: "Invalid target user ID" };
+  }
+
   // Prevent self-impersonation
-  if (session.user.id === targetUserId) {
+  if (actor.id === targetUserId) {
     return { success: false, error: "Cannot impersonate yourself" };
   }
 
   try {
     const target = await prisma.user.findUnique({
       where: { id: targetUserId },
-      select: { id: true, firstName: true, lastName: true },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        tenantId: true,
+        status: true,
+        deletedAt: true,
+      },
     });
 
-    if (!target) {
-      return { success: false, error: "Target user not found" };
+    if (!target || target.deletedAt || target.status !== "ACTIVE") {
+      return { success: false, error: "Target user not found or inactive" };
     }
 
+    // Tenant & privilege boundary check: ADMIN may only impersonate lower roles within their own tenant
+    if (actor.role === "ADMIN") {
+      if (!actor.tenantId || target.tenantId !== actor.tenantId) {
+        return { success: false, error: "Forbidden: Cross-tenant impersonation is denied" };
+      }
+      if (target.role === "SUPER_ADMIN" || target.role === "ADMIN") {
+        return {
+          success: false,
+          error: "Forbidden: Cannot impersonate Super Admin or Admin accounts",
+        };
+      }
+    }
+
+    const signedToken = signHmacToken(
+      { targetUserId: target.id, impersonatorId: actor.id },
+      "impersonation",
+      60 * 60 * 2 * 1000, // 2 hours
+    );
+
     const cookieStore = await cookies();
-    cookieStore.set("impersonated_user_id", targetUserId, {
+    cookieStore.set("impersonated_user_id", signedToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
@@ -43,11 +84,11 @@ export async function impersonateUser(targetUserId: string) {
 
     // Record audit log
     await recordAudit({
-      userId: session.user.id,
+      userId: actor.id,
       action: "UPDATE",
       entityType: "USER",
-      entityId: targetUserId,
-      newValue: { impersonation: "START" },
+      entityId: target.id,
+      newValue: { impersonation: "START", actorRole: actor.role },
     });
 
     return { success: true };
@@ -58,19 +99,21 @@ export async function impersonateUser(targetUserId: string) {
 
 export async function stopImpersonating() {
   const cookieStore = await cookies();
-  const impersonatedId = cookieStore.get("impersonated_user_id")?.value;
+  const rawToken = cookieStore.get("impersonated_user_id")?.value;
 
   cookieStore.delete("impersonated_user_id");
 
-  if (impersonatedId) {
-    const session = await auth();
-    if (session?.user) {
-      // Record audit log
+  if (rawToken) {
+    const verified = verifyHmacToken<{ targetUserId: string; impersonatorId: string }>(
+      rawToken,
+      "impersonation",
+    );
+    if (verified) {
       await recordAudit({
-        userId: session.user.id,
+        userId: verified.impersonatorId,
         action: "UPDATE",
         entityType: "USER",
-        entityId: impersonatedId,
+        entityId: verified.targetUserId,
         newValue: { impersonation: "STOP" },
       });
     }

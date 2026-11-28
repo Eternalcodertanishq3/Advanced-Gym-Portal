@@ -3,9 +3,17 @@
 import prisma from "@/lib/prisma";
 import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
-import { writeFile } from "fs/promises";
+import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
+import crypto from "crypto";
 import { serializeData } from "@/lib/utils";
+
+const ALLOWED_IMAGE_MIME: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
 /**
  * Adds a new progress photo.
@@ -25,26 +33,31 @@ export async function addProgressPhoto(formData: FormData) {
       return { success: false, error: "Member profile not found" };
     }
 
-    const file = formData.get("file") as File;
-    const photoType = (formData.get("photoType") as string) || "FRONT";
+    const file = formData.get("file") as File | null;
+    const rawPhotoType = (formData.get("photoType") as string) || "FRONT";
+    const photoType = ["FRONT", "SIDE", "BACK"].includes(rawPhotoType) ? rawPhotoType : "FRONT";
     const weight = formData.get("weight") as string;
 
     if (!file) {
       return { success: false, error: "No image file provided" };
     }
 
-    // Ensure it's an image
-    if (!file.type.startsWith("image/")) {
-      return { success: false, error: "Only image files are allowed" };
+    const ext = ALLOWED_IMAGE_MIME[file.type];
+    if (!ext) {
+      return { success: false, error: "Only JPEG, PNG, or WebP images are allowed" };
+    }
+
+    if (file.size > MAX_PHOTO_BYTES) {
+      return { success: false, error: "Image must be 5MB or smaller" };
     }
 
     const bytes = await file.arrayBuffer();
     const buffer = new Uint8Array(bytes);
 
-    // Create a safe filename
-    const fileExtension = file.name.split(".").pop();
-    const fileName = `progress_${member.id}_${Date.now()}.${fileExtension}`;
-    const uploadPath = join(process.cwd(), "public", "uploads", "progress", fileName);
+    const fileName = `progress_${member.id}_${crypto.randomUUID()}.${ext}`;
+    const uploadDir = join(process.cwd(), "public", "uploads", "progress");
+    await mkdir(uploadDir, { recursive: true });
+    const uploadPath = join(uploadDir, fileName);
 
     await writeFile(uploadPath, buffer);
     const photoUrl = `/uploads/progress/${fileName}`;
@@ -88,14 +101,17 @@ export async function getMemberProgress() {
       prisma.progress.findMany({
         where: { memberId: member.id },
         orderBy: { createdAt: "asc" },
+        take: 100,
       }),
       prisma.progressPhoto.findMany({
         where: { memberId: member.id },
         orderBy: { createdAt: "desc" },
+        take: 50,
       }),
       prisma.goal.findMany({
         where: { memberId: member.id },
         orderBy: { createdAt: "desc" },
+        take: 50,
       }),
     ]);
 
@@ -134,7 +150,19 @@ export async function addMeasurement(data: any) {
     const progress = await prisma.progress.create({
       data: {
         memberId: member.id,
-        ...data,
+        weight: data.weight ?? undefined,
+        height: data.height ?? undefined,
+        bodyFat: data.bodyFat ?? undefined,
+        chest: data.chest ?? undefined,
+        waist: data.waist ?? undefined,
+        hips: data.hips ?? undefined,
+        biceps: data.biceps ?? undefined,
+        thighs: data.thighs ?? undefined,
+        shoulders: data.shoulders ?? undefined,
+        forearms: data.forearms ?? undefined,
+        calves: data.calves ?? undefined,
+        neck: data.neck ?? undefined,
+        notes: data.notes ?? undefined,
       },
     });
 
@@ -147,15 +175,24 @@ export async function addMeasurement(data: any) {
 }
 
 /**
- * Updates progress on a goal.
+ * Updates progress on a goal owned by the authenticated member.
  */
 export async function updateGoalProgress(goalId: string, newValue: number) {
   try {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: "Unauthorized" };
 
+    const member = await prisma.member.findUnique({
+      where: { userId: session.user.id },
+    });
+    if (!member) return { success: false, error: "Member profile not found" };
+
     const goal = await prisma.goal.findUnique({ where: { id: goalId } });
     if (!goal) return { success: false, error: "Goal not found" };
+
+    if (goal.memberId !== member.id) {
+      return { success: false, error: "Forbidden: You can only update your own goals" };
+    }
 
     const isAchieved = newValue >= Number(goal.targetValue);
 
@@ -170,7 +207,7 @@ export async function updateGoalProgress(goalId: string, newValue: number) {
 
     revalidatePath("/member/progress");
     return { success: true };
-  } catch (error) {
+  } catch {
     return { success: false, error: "Failed to update goal" };
   }
 }

@@ -15,7 +15,7 @@ export default async function ReceptionistKioskPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
   return (
@@ -51,7 +51,7 @@ export default async function ReceptionistKioskPage() {
 
       {/* Footer System Status */}
       <div className="text-center text-xs text-slate-500">
-        Autonomous Turnstile Gate Controller • 60s Double-Scan Protection Active
+        Autonomous Turnstile Gate Controller â€¢ 60s Double-Scan Protection Active
       </div>
     </div>
   );

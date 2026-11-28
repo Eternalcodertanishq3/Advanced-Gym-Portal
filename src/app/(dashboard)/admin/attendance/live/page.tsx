@@ -59,8 +59,19 @@ export default function AdminLiveAttendancePage() {
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 30000); // Auto refresh every 30s
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        fetchData();
+      }
+    }, 30000); // Auto refresh every 30s when tab visible
+    const handleVisibility = () => {
+      if (!document.hidden) fetchData();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, []);
 
   if (loading) {

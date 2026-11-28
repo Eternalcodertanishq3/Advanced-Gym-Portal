@@ -33,13 +33,23 @@ export function MarketingNav({
     const handleScroll = () => {
       setIsScrolled(window.scrollY > 50);
     };
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isMobileMenuOpen]);
+
   return (
     <nav
-      className={`fixed left-0 right-0 top-0 z-[500] transition-all duration-300 ${
+      aria-label="Main Navigation"
+      className={`fixed left-0 right-0 top-0 z-40 transition-all duration-300 ${
         isScrolled
           ? "border-b border-white/5 bg-obsidian-950/80 py-4 backdrop-blur-md"
           : "bg-transparent py-6"
@@ -94,10 +104,17 @@ export function MarketingNav({
 
         {/* Mobile Toggle */}
         <button
-          className="p-2 text-white/70 transition-colors hover:text-white md:hidden"
+          type="button"
+          aria-label={isMobileMenuOpen ? "Close Navigation Menu" : "Open Navigation Menu"}
+          aria-expanded={isMobileMenuOpen}
+          className="p-2 text-white/80 transition-colors hover:text-white md:hidden"
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
         >
-          {isMobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+          {isMobileMenuOpen ? (
+            <X className="h-6 w-6" aria-hidden="true" />
+          ) : (
+            <Menu className="h-6 w-6" aria-hidden="true" />
+          )}
         </button>
       </div>
 

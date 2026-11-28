@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   Wrench,
   Plus,
@@ -41,7 +42,11 @@ export default function EquipmentPage() {
   const [page, setPage] = useState(1);
   const limit = 10;
 
-  const { data, isLoading, setMaintenance } = useEquipment(page, limit, debouncedSearch);
+  const { data, isLoading, setMaintenance, resolveMaintenance } = useEquipment(
+    page,
+    limit,
+    debouncedSearch,
+  );
   const equipmentList = data?.equipment || [];
   const meta = data?.pagination;
 
@@ -60,8 +65,17 @@ export default function EquipmentPage() {
     );
   };
 
+  const handleResolveMaintenance = (id: string) => {
+    resolveMaintenance.mutate(id, {
+      onSuccess: () => {
+        toast.success("Equipment marked operational");
+      },
+      onError: (err) => toast.error(err.message || "Failed to resolve maintenance"),
+    });
+  };
+
   const getStatus = (item: any) => {
-    if (item.quantity === 0) {
+    if (item.status === "UNDER_MAINTENANCE" || item.quantity === 0) {
       return {
         label: "Under Maintenance",
         badge: "bg-red-100 text-red-800 border-red-200",
@@ -88,11 +102,16 @@ export default function EquipmentPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" className="border-surface-sunken bg-surface-card">
-            <Wrench className="mr-2 h-4 w-4" />
-            Maintenance Logs
+          <Button variant="outline" className="border-surface-sunken bg-surface-card" asChild>
+            <Link href="/admin/equipment/maintenance">
+              <Wrench className="mr-2 h-4 w-4" />
+              Maintenance Logs
+            </Link>
           </Button>
-          <Button className="bg-brand-orange text-white hover:bg-brand-orange/90">
+          <Button
+            className="bg-brand-orange text-white hover:bg-brand-orange/90"
+            onClick={() => toast.info("Add equipment via Inventory / Admin Asset Setup")}
+          >
             <Plus className="mr-2 h-4 w-4" />
             Add Machine
           </Button>
@@ -191,7 +210,7 @@ export default function EquipmentPage() {
                         {item.description || "-"}
                       </TableCell>
                       <TableCell className="text-right">
-                        {item.quantity > 0 ? (
+                        {item.status !== "UNDER_MAINTENANCE" && item.quantity > 0 ? (
                           <Dialog>
                             <DialogTrigger asChild>
                               <Button
@@ -238,13 +257,11 @@ export default function EquipmentPage() {
                           <Button
                             variant="outline"
                             size="sm"
+                            disabled={resolveMaintenance.isPending}
                             className="border-green-200 bg-green-50 text-green-700 hover:bg-green-100 hover:text-green-800"
-                            onClick={() => {
-                              setMaintenanceNotes(""); // clear
-                              toast.info("Maintenance resolved mock function triggered");
-                            }}
+                            onClick={() => handleResolveMaintenance(item.id)}
                           >
-                            Mark Resolved
+                            {resolveMaintenance.isPending ? "Resolving..." : "Mark Resolved"}
                           </Button>
                         )}
                       </TableCell>

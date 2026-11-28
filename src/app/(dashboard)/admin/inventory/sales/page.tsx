@@ -12,10 +12,13 @@ export const dynamic = "force-dynamic";
 export default async function AdminInventorySalesPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
   const sales = await prisma.sale.findMany({
+    where: tenantFilter,
     take: 40,
     orderBy: { createdAt: "desc" },
     include: {
@@ -62,12 +65,14 @@ export default async function AdminInventorySalesPage() {
                   <div>
                     <p className="text-sm font-semibold">Sale #{s.id.slice(-6).toUpperCase()}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {new Date(s.createdAt).toLocaleDateString()} • Method: {s.paymentMethod} •
+                      {new Date(s.createdAt).toLocaleDateString()} â€¢ Method: {s.paymentMethod} â€¢
                       Items: {s.items.length}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-sm font-bold">₹{Number(s.total).toLocaleString("en-IN")}</p>
+                    <p className="text-sm font-bold">
+                      â‚¹{Number(s.total).toLocaleString("en-IN")}
+                    </p>
                     <Badge variant="outline" className="text-[10px]">
                       PAID
                     </Badge>

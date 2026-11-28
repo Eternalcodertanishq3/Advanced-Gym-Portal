@@ -5,25 +5,26 @@ import { revalidatePath } from "next/cache";
 import { getBranchContext } from "@/lib/action-utils";
 import { auth } from "@/auth";
 import { serializeData } from "@/lib/utils";
+import { triggerRealtimeEvent } from "@/lib/pusher-server";
 
 export async function getPayments(page = 1, limit = 10, status?: string) {
   try {
     const safeLimit = Math.min(Math.max(1, limit), 100);
     const skip = (Math.max(1, page) - 1) * safeLimit;
 
-    const { branchId } = await getBranchContext();
+    const { branchId, role, user } = await getBranchContext();
 
-    const whereClause: any = {};
+    const whereClause: any = { deletedAt: null };
     if (status) {
       whereClause.status = status;
     }
 
+    if (role !== "SUPER_ADMIN" && user.tenantId) {
+      whereClause.tenantId = user.tenantId;
+    }
+
     if (branchId) {
-      whereClause.member = {
-        user: {
-          branchId: branchId,
-        },
-      };
+      whereClause.OR = [{ branchId }, { member: { user: { branchId } } }];
     }
 
     const [payments, total] = await Promise.all([
@@ -65,41 +66,72 @@ export async function createPayment(data: {
 }) {
   const session = await auth();
   if (
-    !session?.user ||
+    !session?.user?.id ||
     (session.user.role !== "ADMIN" &&
+      session.user.role !== "MANAGER" &&
       session.user.role !== "RECEPTIONIST" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
     return { success: false, error: "Unauthorized" };
   }
+  if (!Number.isFinite(data.amount) || data.amount <= 0) {
+    return { success: false, error: "Payment amount must be positive" };
+  }
   try {
-    // Atomic Transaction: Database RLS & Idempotency deduplication
-    const tenantId = (session.user as any).tenantId;
+    const tenantId = session.user.tenantId || null;
     const { withTenantRLS } = await import("@/lib/rls");
 
-    const payment = await withTenantRLS(tenantId, async (tx) => {
+    const member = await prisma.member.findFirst({
+      where: {
+        id: data.memberId,
+        deletedAt: null,
+        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
+      },
+      include: { user: { select: { id: true, branchId: true, tenantId: true } } },
+    });
+
+    if (!member) {
+      return { success: false, error: "Member not found" };
+    }
+
+    const effectiveTenantId = tenantId || member.user.tenantId || null;
+
+    const payment = await withTenantRLS(effectiveTenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       if (data.receiptNo) {
         const existing = await tx.payment.findFirst({
           where: { receiptNo: data.receiptNo },
         });
-        if (existing) return existing; // Idempotent return
+        if (existing) return existing;
       }
 
       return tx.payment.create({
         data: {
           memberId: data.memberId,
           subscriptionId: data.subscriptionId,
+          branchId: member.user.branchId || session.user.branchId || null,
+          tenantId: effectiveTenantId,
           amount: data.amount,
           tax: 0,
           discount: 0,
           total: data.amount,
           method: data.method,
           status: "COMPLETED",
-          receiptNo: data.receiptNo,
+          receiptNo:
+            data.receiptNo || `REC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
           transactionId: data.transactionId,
         },
       });
     });
+
+    await triggerRealtimeEvent(`private-user-${member.user.id}`, "payment:updated", {
+      paymentId: payment.id,
+      status: payment.status,
+    });
+    if (effectiveTenantId) {
+      await triggerRealtimeEvent(`private-tenant-${effectiveTenantId}`, "payment:updated", {
+        paymentId: payment.id,
+      });
+    }
 
     revalidatePath("/admin/payments");
     return { success: true, data: serializeData(payment) };
@@ -110,22 +142,23 @@ export async function createPayment(data: {
 
 export async function getPaymentStats() {
   try {
-    const { branchId } = await getBranchContext();
+    const { branchId, role, user } = await getBranchContext();
 
-    const whereClause: any = {};
+    const whereClause: any = { deletedAt: null };
+    if (role !== "SUPER_ADMIN" && user.tenantId) {
+      whereClause.tenantId = user.tenantId;
+    }
     if (branchId) {
-      whereClause.member = {
-        user: { branchId: branchId },
-      };
+      whereClause.OR = [{ branchId }, { member: { user: { branchId } } }];
     }
 
     const [totalRevenue, pendingDues, totalTransactions] = await Promise.all([
       prisma.payment.aggregate({
-        _sum: { amount: true },
+        _sum: { total: true },
         where: { ...whereClause, status: "COMPLETED" },
       }),
       prisma.payment.aggregate({
-        _sum: { amount: true },
+        _sum: { total: true },
         where: { ...whereClause, status: "PENDING" },
       }),
       prisma.payment.count({
@@ -136,8 +169,8 @@ export async function getPaymentStats() {
     return {
       success: true,
       data: {
-        totalRevenue: Number(totalRevenue._sum.amount || 0),
-        pendingDues: Number(pendingDues._sum.amount || 0),
+        totalRevenue: Number(totalRevenue._sum.total || 0),
+        pendingDues: Number(pendingDues._sum.total || 0),
         totalTransactions,
       },
     };

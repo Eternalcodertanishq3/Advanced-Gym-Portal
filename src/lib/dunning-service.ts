@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { logger } from "@/lib/logger";
+import { triggerRealtimeEvent } from "@/lib/pusher-server";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 GymFlow SaaS — Subscription Dunning & Recovery Lifecycle Engine
@@ -19,7 +20,8 @@ export const DunningService = {
    * Handles a failed subscription payment attempt (triggers grace period & reminder)
    */
   async handlePaymentFailure(payload: DunningEventPayload) {
-    const { subscriptionId, memberId, tenantId, failureReason } = payload;
+    const { subscriptionId, memberId, failureReason } = payload;
+    let { tenantId } = payload;
 
     logger.warn("Subscription payment failed, initiating dunning cycle", {
       subscriptionId,
@@ -28,9 +30,16 @@ export const DunningService = {
       failureReason,
     });
 
+    if (!tenantId) {
+      const subLookup = await prisma.subscription.findUnique({
+        where: { id: subscriptionId },
+        select: { tenantId: true },
+      });
+      tenantId = subLookup?.tenantId || "SUPER_ADMIN_BYPASS";
+    }
+
     const { withTenantRLS } = await import("@/lib/rls");
-    return withTenantRLS(tenantId, async (tx) => {
-      // 1. Fetch subscription details
+    const result = await withTenantRLS(tenantId, async (tx) => {
       const sub = await tx.subscription.findUnique({
         where: { id: subscriptionId },
         include: { member: { include: { user: true } } },
@@ -38,18 +47,17 @@ export const DunningService = {
 
       if (!sub) {
         logger.error("Subscription not found for dunning event", undefined, { subscriptionId });
-        return { success: false, error: "Subscription not found" };
+        return { success: false as const, error: "Subscription not found" };
       }
 
-      // 2. Transition status to GRACE if currently active
       const updatedSub = await tx.subscription.update({
         where: { id: subscriptionId },
         data: { status: "GRACE" },
       });
 
-      // 3. Create in-app notification for the member
+      let createdNotif: { id: string; title: string; body: string; createdAt: Date } | null = null;
       if (sub.member?.userId) {
-        await tx.notification.create({
+        createdNotif = await tx.notification.create({
           data: {
             userId: sub.member.userId,
             title: "Payment Unsuccessful — Action Required",
@@ -61,12 +69,37 @@ export const DunningService = {
         });
       }
 
-      return { success: true, status: updatedSub.status };
+      return {
+        success: true as const,
+        status: updatedSub.status,
+        userId: sub.member?.userId || null,
+        notification: createdNotif,
+      };
     });
+
+    if (result.success && result.userId && result.notification) {
+      await triggerRealtimeEvent(`private-user-${result.userId}`, "notification", {
+        id: result.notification.id,
+        title: result.notification.title,
+        body: result.notification.body,
+        type: "PAYMENT_DUE",
+        createdAt: result.notification.createdAt.toISOString(),
+      });
+      await triggerRealtimeEvent(`private-user-${result.userId}`, "subscription:updated", {
+        subscriptionId,
+        status: result.status,
+      });
+    }
+
+    return {
+      success: result.success,
+      status: (result as any).status,
+      error: (result as any).error,
+    };
   },
 
   /**
-   * Handles a successful payment recovery (reactivates membership and updates renewal date)
+   * Handles a successful payment recovery (reactivates membership and extends renewal date)
    */
   async handlePaymentRecovery(payload: {
     subscriptionId: string;
@@ -74,7 +107,8 @@ export const DunningService = {
     amount: number;
     tenantId?: string;
   }) {
-    const { subscriptionId, transactionId, amount, tenantId } = payload;
+    const { subscriptionId, transactionId, amount } = payload;
+    let { tenantId } = payload;
 
     logger.info("Subscription payment recovered, restoring active status", {
       subscriptionId,
@@ -82,22 +116,43 @@ export const DunningService = {
       amount,
     });
 
+    if (!tenantId) {
+      const subLookup = await prisma.subscription.findUnique({
+        where: { id: subscriptionId },
+        select: { tenantId: true },
+      });
+      tenantId = subLookup?.tenantId || "SUPER_ADMIN_BYPASS";
+    }
+
     const { withTenantRLS } = await import("@/lib/rls");
-    return withTenantRLS(tenantId, async (tx) => {
+    const result = await withTenantRLS(tenantId, async (tx) => {
+      // Idempotency guard inside transaction
+      if (transactionId) {
+        const existingPayment = await tx.payment.findFirst({
+          where: { transactionId },
+        });
+        if (existingPayment) {
+          return { success: true as const, status: "ACTIVE", alreadyProcessed: true, userId: null };
+        }
+      }
+
       const sub = await tx.subscription.findUnique({
         where: { id: subscriptionId },
         include: { member: true, plan: true },
       });
 
-      if (!sub) return { success: false, error: "Subscription not found" };
+      if (!sub) return { success: false as const, error: "Subscription not found" };
 
-      // Restore status to ACTIVE
+      const now = new Date();
+      const baseEnd = sub.endDate && new Date(sub.endDate) > now ? new Date(sub.endDate) : now;
+      const durationDays = sub.plan?.duration || 30;
+      const nextEndDate = new Date(baseEnd.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
       const updatedSub = await tx.subscription.update({
         where: { id: subscriptionId },
-        data: { status: "ACTIVE" },
+        data: { status: "ACTIVE", endDate: nextEndDate },
       });
 
-      // Also ensure member status is ACTIVE
       if (sub.memberId) {
         await tx.member.update({
           where: { id: sub.memberId },
@@ -105,7 +160,6 @@ export const DunningService = {
         });
       }
 
-      // Record successful payment transaction
       await tx.payment.create({
         data: {
           memberId: sub.memberId,
@@ -116,48 +170,80 @@ export const DunningService = {
           total: amount,
           method: "CARD",
           status: "COMPLETED",
-          receiptNo: `REC-DUN-${Date.now().toString().slice(-6)}`,
+          receiptNo: `REC-DUN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
           transactionId,
           tenantId: sub.tenantId,
         },
       });
 
-      return { success: true, status: updatedSub.status };
+      return {
+        success: true as const,
+        status: updatedSub.status,
+        userId: sub.member?.userId || null,
+        tenantId: sub.tenantId,
+      };
     });
+
+    if (result.success && !(result as any).alreadyProcessed && (result as any).userId) {
+      await triggerRealtimeEvent(`private-user-${(result as any).userId}`, "subscription:updated", {
+        subscriptionId,
+        status: result.status,
+      });
+    }
+
+    return {
+      success: result.success,
+      status: (result as any).status,
+      alreadyProcessed: (result as any).alreadyProcessed,
+      error: (result as any).error,
+    };
   },
 
   /**
-   * Suspends overdue subscriptions whose grace period (e.g. 7 days) has expired
+   * Suspends overdue subscriptions whose grace period (e.g. 7 days) has expired in bounded batches
    */
   async processOverdueSuspensions(gracePeriodDays = 7) {
     const cutoffDate = new Date(Date.now() - gracePeriodDays * 24 * 60 * 60 * 1000);
     const { withTenantRLS } = await import("@/lib/rls");
+    const BATCH_SIZE = 250;
+    let suspendedCount = 0;
 
-    return withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
-      const expiredSubs = await tx.subscription.findMany({
-        where: {
-          status: "GRACE",
-          updatedAt: { lte: cutoffDate },
-        },
-        select: { id: true, memberId: true, tenantId: true },
-      });
+    while (true) {
+      const batchResult = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
+        const expiredSubs = await tx.subscription.findMany({
+          where: {
+            status: "GRACE",
+            updatedAt: { lte: cutoffDate },
+          },
+          take: BATCH_SIZE,
+          select: { id: true, memberId: true },
+        });
 
-      for (const sub of expiredSubs) {
-        await tx.subscription.update({
-          where: { id: sub.id },
+        if (expiredSubs.length === 0) return 0;
+
+        const subIds = expiredSubs.map((s: { id: string }) => s.id);
+        const memberIds = expiredSubs.map((s: { memberId: string }) => s.memberId).filter(Boolean);
+
+        await tx.subscription.updateMany({
+          where: { id: { in: subIds } },
           data: { status: "CANCELLED" },
         });
 
-        if (sub.memberId) {
-          await tx.member.update({
-            where: { id: sub.memberId },
+        if (memberIds.length > 0) {
+          await tx.member.updateMany({
+            where: { id: { in: memberIds } },
             data: { status: "FROZEN" },
           });
         }
-      }
 
-      return { suspendedCount: expiredSubs.length };
-    });
+        return expiredSubs.length;
+      });
+
+      suspendedCount += batchResult;
+      if (batchResult < BATCH_SIZE) break;
+    }
+
+    return { suspendedCount };
   },
 };
 

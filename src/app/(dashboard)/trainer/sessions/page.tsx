@@ -17,16 +17,29 @@ export default async function TrainerSessionsPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
-  const sessions = await prisma.pTSession.findMany({
-    take: 30,
-    orderBy: { date: "desc" },
-    include: {
-      member: { include: { user: { select: { firstName: true, lastName: true } } } },
-    },
-  });
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+  const trainer =
+    session.user.role === "TRAINER"
+      ? await prisma.trainer.findUnique({
+          where: { userId: session.user.id },
+          select: { id: true },
+        })
+      : null;
+
+  const sessions =
+    session.user.role === "TRAINER" && !trainer
+      ? []
+      : await prisma.pTSession.findMany({
+          where: { ...tenantFilter, ...(trainer ? { trainerId: trainer.id } : {}) },
+          take: 30,
+          orderBy: { date: "desc" },
+          include: {
+            member: { include: { user: { select: { firstName: true, lastName: true } } } },
+          },
+        });
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -59,7 +72,7 @@ export default async function TrainerSessionsPage() {
                       {s.member.user.firstName} {s.member.user.lastName}
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {new Date(s.date).toLocaleDateString()} • {s.startTime} - {s.endTime}
+                      {new Date(s.date).toLocaleDateString()} â€¢ {s.startTime} - {s.endTime}
                     </p>
                   </div>
                   <div className="flex items-center gap-3">

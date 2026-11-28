@@ -192,10 +192,10 @@ export function getRoleBadgeClass(role: Role): string {
 }
 
 /**
- * Permission guard component helper
+ * Permission guard helper
  * Returns true/false for conditional rendering
  */
-export function usePermission(role: Role | undefined | null, permission: Permission): boolean {
+export function checkPermission(role: Role | undefined | null, permission: Permission): boolean {
   if (!role) return false;
   return hasPermission(role, permission);
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -15,6 +16,7 @@ interface MeasurementModalProps {
 }
 
 export function MeasurementModal({ isOpen, onClose, latest }: MeasurementModalProps) {
+  const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     weight: latest.weight || "",
@@ -37,7 +39,7 @@ export function MeasurementModal({ isOpen, onClose, latest }: MeasurementModalPr
       if (res.success) {
         toast.success("Measurement recorded!");
         onClose();
-        window.location.reload();
+        router.refresh();
       } else {
         toast.error(res.error || "Failed to save");
       }

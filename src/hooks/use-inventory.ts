@@ -3,9 +3,10 @@ import { getInventoryItems, updateInventoryQuantity } from "@/actions/admin/inve
 
 export function useInventory(page = 1, limit = 10, search = "") {
   const queryClient = useQueryClient();
+  const queryKey = ["inventory", page, limit, search];
 
   const query = useQuery({
-    queryKey: ["inventory", page, limit, search],
+    queryKey,
     queryFn: async () => {
       const res = await getInventoryItems(page, limit, search);
       if (!res.success) throw new Error(res.error as string);
@@ -19,7 +20,25 @@ export function useInventory(page = 1, limit = 10, search = "") {
       if (!res.success) throw new Error(res.error as string);
       return res.data;
     },
-    onSuccess: () => {
+    onMutate: async ({ id, quantity }) => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<any>(queryKey);
+      if (previous?.items) {
+        queryClient.setQueryData(queryKey, {
+          ...previous,
+          items: previous.items.map((item: any) =>
+            item.id === id ? { ...item, stock: quantity } : item,
+          ),
+        });
+      }
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(queryKey, context.previous);
+      }
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
     },
   });

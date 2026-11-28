@@ -45,8 +45,8 @@ export default function DocumentsPage() {
   const filteredDocuments =
     documents?.filter(
       (doc: any) =>
-        doc.name.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-        doc.user?.name.toLowerCase().includes(debouncedSearch.toLowerCase()),
+        (doc.name || "").toLowerCase().includes(debouncedSearch.toLowerCase()) ||
+        (doc.user?.name || "").toLowerCase().includes(debouncedSearch.toLowerCase()),
     ) || [];
 
   const handleDelete = (id: string) => {

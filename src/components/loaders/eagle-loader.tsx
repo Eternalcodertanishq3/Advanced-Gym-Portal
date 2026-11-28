@@ -2,6 +2,7 @@
 
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
+import { Skeleton } from "@/components/ui/skeleton";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 EAGLE GYM — Golden Eagle + Dumbbell Loader
@@ -32,11 +33,16 @@ export function EagleLoader({
   const s = sizeMap[size];
 
   const loaderContent = (
-    <div className={cn("flex flex-col items-center justify-center gap-6", className)}>
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn("flex flex-col items-center justify-center gap-6", className)}
+    >
+      <span className="sr-only">Loading {text}...</span>
       {/* Dumbbell Animation */}
-      <div className={cn("relative", s.container)}>
+      <div className={cn("relative", s.container)} aria-hidden="true">
         {/* Central glow */}
-        <div className="bg-gold-500/10 absolute inset-0 animate-pulse rounded-full blur-xl" />
+        <div className="absolute inset-0 animate-pulse rounded-full bg-gold-500/15 blur-xl" />
 
         {/* Dumbbell container */}
         <motion.div
@@ -47,7 +53,7 @@ export function EagleLoader({
           {/* Bar */}
           <div
             className={cn(
-              "from-liquid-gold via-liquid-amber to-liquid-orange absolute h-1 rounded-full bg-gradient-to-r",
+              "absolute h-1 rounded-full bg-gradient-to-r from-liquid-gold via-liquid-amber to-liquid-orange",
               s.dumbbell,
             )}
           />
@@ -55,7 +61,7 @@ export function EagleLoader({
           {/* Left plate */}
           <motion.div
             className={cn(
-              "from-liquid-gold via-liquid-amber to-liquid-orange shadow-gold-500/30 absolute left-0 rounded-lg bg-gradient-to-b shadow-lg",
+              "absolute left-0 rounded-lg bg-gradient-to-b from-liquid-gold via-liquid-amber to-liquid-orange shadow-lg shadow-gold-500/30",
               s.plate,
             )}
             style={{ left: "10%" }}
@@ -66,7 +72,7 @@ export function EagleLoader({
           {/* Right plate */}
           <motion.div
             className={cn(
-              "from-liquid-gold via-liquid-amber to-liquid-orange shadow-gold-500/30 absolute right-0 rounded-lg bg-gradient-to-b shadow-lg",
+              "absolute right-0 rounded-lg bg-gradient-to-b from-liquid-gold via-liquid-amber to-liquid-orange shadow-lg shadow-gold-500/30",
               s.plate,
             )}
             style={{ right: "10%" }}
@@ -105,7 +111,7 @@ export function EagleLoader({
         {[...Array(6)].map((_, i) => (
           <motion.div
             key={i}
-            className="bg-liquid-gold absolute h-1 w-1 rounded-full"
+            className="absolute h-1 w-1 rounded-full bg-liquid-gold"
             style={{
               top: "50%",
               left: "50%",
@@ -133,7 +139,7 @@ export function EagleLoader({
             "text-gold-gradient font-display font-bold uppercase tracking-[0.3em]",
             s.text,
           )}
-          animate={{ opacity: [0.5, 1, 0.5] }}
+          animate={{ opacity: [0.6, 1, 0.6] }}
           transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
         >
           {text}
@@ -141,8 +147,8 @@ export function EagleLoader({
 
         {subText && (
           <motion.p
-            className="text-xs tracking-wider text-white/40"
-            animate={{ opacity: [0.3, 0.6, 0.3] }}
+            className="text-xs tracking-wider text-muted-foreground"
+            animate={{ opacity: [0.5, 0.9, 0.5] }}
             transition={{ duration: 3, repeat: Infinity, ease: "easeInOut" }}
           >
             {subText}
@@ -151,9 +157,9 @@ export function EagleLoader({
       </div>
 
       {/* Progress bar */}
-      <div className="h-[2px] w-48 overflow-hidden rounded-full bg-white/10">
+      <div className="h-[2px] w-48 overflow-hidden rounded-full bg-muted">
         <motion.div
-          className="from-liquid-gold to-liquid-orange h-full bg-gradient-to-r"
+          className="h-full bg-gradient-to-r from-liquid-gold to-liquid-orange"
           initial={{ width: "0%" }}
           animate={{ width: ["0%", "100%", "0%"] }}
           transition={{ duration: 3, repeat: Infinity, ease: "easeInOut" }}
@@ -185,46 +191,46 @@ export function PageLoader() {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// Skeleton Loaders
+// Skeleton Loaders (Light & Dark Theme Safe)
 // ═══════════════════════════════════════════════════════════════
 
 export function SkeletonCard({ className }: { className?: string }) {
   return (
-    <div className={cn("glass-card space-y-4 p-6", className)}>
+    <div className={cn("surface-card-static space-y-4 p-6", className)}>
       <div className="flex items-center gap-4">
-        <div className="shimmer h-12 w-12 rounded-xl bg-white/5" />
+        <Skeleton className="h-12 w-12 rounded-xl" />
         <div className="flex-1 space-y-2">
-          <div className="shimmer h-4 w-1/3 rounded bg-white/5" />
-          <div className="shimmer h-3 w-1/4 rounded bg-white/5" />
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-3 w-1/4" />
         </div>
       </div>
-      <div className="shimmer h-8 w-2/3 rounded bg-white/5" />
-      <div className="shimmer h-2 w-full rounded-full bg-white/5" />
+      <Skeleton className="h-8 w-2/3" />
+      <Skeleton className="h-2 w-full rounded-full" />
     </div>
   );
 }
 
 export function SkeletonTable({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="glass-card overflow-hidden">
+    <div className="surface-card-static overflow-hidden">
       {/* Header */}
-      <div className="flex items-center gap-4 border-b border-white/5 p-4">
+      <div className="flex items-center gap-4 border-b border-border p-4">
         {[1, 2, 3, 4, 5].map((i) => (
-          <div
-            key={i}
-            className={cn("shimmer h-4 rounded bg-white/5", i === 1 ? "w-8" : "flex-1")}
-          />
+          <Skeleton key={i} className={cn("h-4", i === 1 ? "w-8" : "flex-1")} />
         ))}
       </div>
       {/* Rows */}
       {[...Array(rows)].map((_, i) => (
-        <div key={i} className="flex items-center gap-4 border-b border-white/5 p-4 last:border-0">
-          <div className="shimmer h-4 w-8 rounded bg-white/5" />
-          <div className="shimmer h-10 w-10 rounded-full bg-white/5" />
-          <div className="shimmer h-4 flex-1 rounded bg-white/5" />
-          <div className="shimmer h-4 flex-1 rounded bg-white/5" />
-          <div className="shimmer h-6 w-20 rounded-full bg-white/5" />
-          <div className="shimmer h-8 w-8 rounded-lg bg-white/5" />
+        <div
+          key={i}
+          className="flex items-center gap-4 border-b border-border/60 p-4 last:border-0"
+        >
+          <Skeleton className="h-4 w-8" />
+          <Skeleton className="h-10 w-10 rounded-full" />
+          <Skeleton className="h-4 flex-1" />
+          <Skeleton className="h-4 flex-1" />
+          <Skeleton className="h-6 w-20 rounded-full" />
+          <Skeleton className="h-8 w-8 rounded-lg" />
         </div>
       ))}
     </div>
@@ -233,9 +239,9 @@ export function SkeletonTable({ rows = 5 }: { rows?: number }) {
 
 export function SkeletonChart() {
   return (
-    <div className="glass-card space-y-4 p-6">
-      <div className="shimmer h-6 w-1/3 rounded bg-white/5" />
-      <div className="shimmer h-64 w-full rounded-xl bg-white/5" />
+    <div className="surface-card-static space-y-4 p-6">
+      <Skeleton className="h-6 w-1/3" />
+      <Skeleton className="h-64 w-full rounded-xl" />
     </div>
   );
 }

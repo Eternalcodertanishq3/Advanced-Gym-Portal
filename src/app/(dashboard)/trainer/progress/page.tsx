@@ -15,19 +15,32 @@ export default async function TrainerProgressPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+  const trainer =
+    session.user.role === "TRAINER"
+      ? await prisma.trainer.findUnique({
+          where: { userId: session.user.id },
+          select: { id: true },
+        })
+      : null;
+
   // Fetch assigned members with progress logs
-  const members = await prisma.member.findMany({
-    take: 20,
-    orderBy: { joinDate: "desc" },
-    include: {
-      user: { select: { firstName: true, lastName: true, avatar: true, email: true } },
-      progress: { take: 1, orderBy: { createdAt: "desc" } },
-      subscription: { include: { plan: true } },
-    },
-  });
+  const members =
+    session.user.role === "TRAINER" && !trainer
+      ? []
+      : await prisma.member.findMany({
+          where: { ...tenantFilter, ...(trainer ? { trainerId: trainer.id } : {}) },
+          take: 20,
+          orderBy: { joinDate: "desc" },
+          include: {
+            user: { select: { firstName: true, lastName: true, avatar: true, email: true } },
+            progress: { take: 1, orderBy: { createdAt: "desc" } },
+            subscription: { include: { plan: true } },
+          },
+        });
 
   return (
     <div className="flex flex-col gap-6 p-6">

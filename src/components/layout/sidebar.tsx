@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useSession, signOut } from "next-auth/react";
+import { signOut } from "next-auth/react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard,
@@ -24,41 +24,34 @@ import {
   Wrench,
   Bell,
   FileText,
-  HelpCircle,
   Sparkles,
   Award,
   MessageSquare,
   Utensils,
   TrendingUp,
-  Zap,
   Clock,
   QrCode,
-  ShoppingCart,
-  HeartPulse,
   Camera,
   Target,
   Flame,
-  Medal,
   Trophy,
   Gift,
   Share2,
   Droplets,
   Pill,
   BookOpen,
-  Stethoscope,
   Briefcase,
   UserCog,
   Building2,
   Database,
   History,
-  Lock,
   Eye,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuthStore, useSidebarStore } from "@/stores/auth-store";
-import { getRoleDashboard, getRoleBadgeClass, getRoleLabel } from "@/lib/rbac";
-import { ROLES } from "@/lib/constants";
+import { getRoleBadgeClass, getRoleLabel } from "@/lib/rbac";
 import type { Role } from "@/lib/constants";
 
 // ═══════════════════════════════════════════════════════════════
@@ -333,7 +326,7 @@ const navSections: Record<Role, NavSection[]> = {
       title: "Account",
       items: [
         { label: "Attendance", href: "/member/attendance", icon: Clock },
-        { label: "Billing & Payments", href: "/member/billing", icon: CreditCard },
+        { label: "Billing & Payments", href: "/member/payments", icon: CreditCard },
         {
           label: "Refer & Earn",
           href: "/member/refer",
@@ -379,15 +372,29 @@ interface SidebarProps {
 }
 
 export function Sidebar({ user, allowedFeatures = [], tenantName = "GymFlow SaaS" }: SidebarProps) {
-  const { collapsed, mobileOpen, toggleCollapsed, toggleMobile, setMobileOpen } = useSidebarStore();
+  const { collapsed, mobileOpen, toggleCollapsed, setMobileOpen } = useSidebarStore();
   const { logout } = useAuthStore();
   const pathname = usePathname();
+  const [mounted, setMounted] = useState(false);
 
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileOpen, setMobileOpen]);
+
+  const isCollapsed = mounted && collapsed;
   const role = (user?.role ?? "MEMBER") as Role;
   const sections = React.useMemo(() => {
     const rawSections = navSections[role] ?? navSections.MEMBER;
 
-    // Filter for members based on features
     if (role === "MEMBER") {
       return rawSections
         .map((section) => ({
@@ -412,121 +419,117 @@ export function Sidebar({ user, allowedFeatures = [], tenantName = "GymFlow SaaS
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-sm lg:hidden"
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm lg:hidden"
             onClick={() => setMobileOpen(false)}
+            aria-hidden="true"
           />
         )}
       </AnimatePresence>
 
-      {/* Mobile Toggle Button */}
-      <button
-        onClick={toggleMobile}
-        aria-label="Toggle Mobile Menu"
-        className="fixed left-4 top-4 z-[120] flex h-10 w-10 items-center justify-center rounded-xl bg-brand-navy text-white shadow-sm lg:hidden"
-      >
-        <LayoutDashboard className="h-5 w-5" />
-      </button>
-
       {/* Sidebar */}
-      <motion.aside
-        initial={false}
-        animate={{
-          width: collapsed ? 80 : 260,
-          opacity: 1,
-        }}
-        transition={{ duration: 0.3, ease: "easeInOut" }}
+      <aside
+        aria-label="Primary Sidebar"
         className={cn(
-          "fixed left-0 top-0 z-[115] flex h-screen flex-col",
-          "border-r border-white/10 bg-brand-navy/80 shadow-[4px_0_24px_rgba(0,0,0,0.2)] backdrop-blur-2xl",
-          "lg:translate-x-0 lg:opacity-100",
-          !mobileOpen && "translate-x-[-100%] lg:translate-x-0",
+          "fixed left-0 top-0 z-40 flex h-screen w-[260px] flex-col",
+          "border-r border-white/10 bg-brand-navy/90 shadow-[4px_0_24px_rgba(0,0,0,0.2)] backdrop-blur-2xl",
+          "transition-[transform,width] duration-300 ease-in-out",
+          isCollapsed ? "lg:w-20" : "lg:w-[260px]",
+          mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0",
         )}
       >
         {/* Logo Area */}
-        <div className="group flex h-[73px] shrink-0 items-center gap-3 border-b border-white/10 px-4">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-orange shadow-lg shadow-brand-orange/20 transition-transform duration-500 group-hover:-rotate-3 group-hover:scale-105">
-            <span className="font-display text-xl font-bold tracking-tight text-white">
-              {tenantName.charAt(0).toUpperCase()}
-            </span>
+        <div className="group flex h-16 shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-orange shadow-lg shadow-brand-orange/20 transition-transform duration-300 group-hover:scale-105">
+              <span className="font-display text-xl font-bold tracking-tight text-white">
+                {tenantName.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <div
+              className={cn(
+                "min-w-0 overflow-hidden whitespace-nowrap transition-opacity duration-200",
+                isCollapsed ? "lg:hidden" : "block",
+              )}
+            >
+              <h1 className="truncate font-display text-lg font-bold leading-tight tracking-tight text-white">
+                {tenantName}
+              </h1>
+              <p className="mt-0.5 truncate text-[10px] font-bold uppercase tracking-[0.2em] text-white/70">
+                {getRoleLabel(role)}
+              </p>
+            </div>
           </div>
-          <AnimatePresence initial={false}>
-            {!collapsed && (
-              <motion.div
-                initial={{ opacity: 0, width: 0 }}
-                animate={{ opacity: 1, width: "auto" }}
-                exit={{ opacity: 0, width: 0 }}
-                transition={{ duration: 0.25, ease: "easeInOut" }}
-                className="overflow-hidden whitespace-nowrap"
-              >
-                <h1 className="truncate whitespace-nowrap font-display text-lg font-bold leading-tight tracking-tight text-white">
-                  {tenantName}
-                </h1>
-                <p className="mt-0.5 truncate whitespace-nowrap text-[10px] font-bold uppercase tracking-[0.2em] text-white/50">
-                  {getRoleLabel(role)}
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
+
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close Navigation Menu"
+            className="rounded-lg p-1.5 text-white/70 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
 
         {/* Navigation */}
-        <nav className="scrollbar-thin flex-1 space-y-6 overflow-y-auto px-3 py-4">
-          {sections.map((section, _sIdx) => (
+        <nav
+          aria-label="Sidebar Navigation"
+          className="scrollbar-thin flex-1 space-y-6 overflow-y-auto px-3 py-4"
+        >
+          {sections.map((section) => (
             <div key={section.title}>
-              <AnimatePresence initial={false}>
-                {!collapsed && (
-                  <motion.h3
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.2, ease: "easeInOut" }}
-                    className="mb-2 overflow-hidden whitespace-nowrap px-3 text-[10px] font-bold uppercase tracking-widest text-white/30"
-                  >
-                    {section.title}
-                  </motion.h3>
+              <h3
+                className={cn(
+                  "mb-2 truncate px-3 text-[10px] font-bold uppercase tracking-widest text-white/60",
+                  isCollapsed ? "lg:hidden" : "block",
                 )}
-              </AnimatePresence>
+              >
+                {section.title}
+              </h3>
               <div className="space-y-1">
                 {section.items.map((item) => {
-                  const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                  const basePath = item.href.split("?")[0];
+                  const isActive = pathname === basePath || pathname.startsWith(`${basePath}/`);
                   const Icon = item.icon;
 
                   return (
                     <Link
                       key={item.href}
-                      href={item.href}
+                      href={item.href as never}
+                      aria-current={isActive ? "page" : undefined}
+                      title={isCollapsed ? item.label : undefined}
                       onClick={() => setMobileOpen(false)}
                       className={cn(
-                        "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 transition-all duration-200",
+                        "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 transition-colors duration-150",
+                        isCollapsed ? "lg:justify-center lg:px-2" : "",
                         isActive
                           ? "sidebar-item-active"
-                          : "text-white/70 hover:bg-white/10 hover:text-white",
+                          : "text-white/75 hover:bg-white/10 hover:text-white",
                       )}
                     >
                       <Icon
+                        aria-hidden="true"
                         className={cn(
                           "h-5 w-5 shrink-0 transition-colors",
-                          isActive ? "text-white" : "text-white/50 group-hover:text-white",
+                          isActive ? "text-white" : "text-white/60 group-hover:text-white",
                         )}
                       />
-                      <AnimatePresence initial={false}>
-                        {!collapsed && (
-                          <motion.span
-                            initial={{ opacity: 0, width: 0 }}
-                            animate={{ opacity: 1, width: "auto" }}
-                            exit={{ opacity: 0, width: 0 }}
-                            transition={{ duration: 0.25, ease: "easeInOut" }}
-                            className={cn(
-                              "overflow-hidden whitespace-nowrap text-sm font-medium",
-                              isActive ? "font-semibold text-white" : "",
-                            )}
-                          >
-                            {item.label}
-                          </motion.span>
+                      <span
+                        className={cn(
+                          "truncate whitespace-nowrap text-sm font-medium",
+                          isCollapsed ? "lg:hidden" : "block",
+                          isActive ? "font-semibold text-white" : "",
                         )}
-                      </AnimatePresence>
-                      {item.badge && !collapsed && (
-                        <span className="ml-auto rounded-full bg-brand-orange px-1.5 py-0.5 text-[10px] text-white">
+                      >
+                        {item.label}
+                      </span>
+                      {item.badge && (
+                        <span
+                          className={cn(
+                            "ml-auto rounded-full bg-brand-orange px-1.5 py-0.5 text-[10px] text-white",
+                            isCollapsed ? "lg:hidden" : "inline-block",
+                          )}
+                        >
                           {item.badge}
                         </span>
                       )}
@@ -542,8 +545,8 @@ export function Sidebar({ user, allowedFeatures = [], tenantName = "GymFlow SaaS
         <div className="border-t border-white/10 p-3">
           <div
             className={cn(
-              "flex h-[52px] items-center gap-3 rounded-xl p-2",
-              "border border-white/5 bg-black/20",
+              "flex h-[52px] items-center gap-3 rounded-xl border border-white/5 bg-black/20 p-2",
+              isCollapsed ? "lg:justify-center" : "",
             )}
           >
             <div
@@ -555,69 +558,61 @@ export function Sidebar({ user, allowedFeatures = [], tenantName = "GymFlow SaaS
               {user?.firstName?.[0]}
               {user?.lastName?.[0]}
             </div>
-            <AnimatePresence initial={false}>
-              {!collapsed && (
-                <motion.div
-                  initial={{ opacity: 0, width: 0 }}
-                  animate={{ opacity: 1, width: "auto" }}
-                  exit={{ opacity: 0, width: 0 }}
-                  transition={{ duration: 0.25, ease: "easeInOut" }}
-                  className="min-w-0 flex-1 overflow-hidden whitespace-nowrap"
-                >
-                  <p className="truncate whitespace-nowrap text-sm font-medium text-white">
-                    {user?.firstName} {user?.lastName}
-                  </p>
-                  <p className="truncate whitespace-nowrap text-[10px] text-white/50">
-                    {user?.email}
-                  </p>
-                </motion.div>
+            <div
+              className={cn(
+                "min-w-0 flex-1 overflow-hidden whitespace-nowrap",
+                isCollapsed ? "lg:hidden" : "block",
               )}
-            </AnimatePresence>
+            >
+              <p className="truncate text-sm font-medium text-white">
+                {user?.firstName} {user?.lastName}
+              </p>
+              <p className="truncate text-[10px] text-white/70">{user?.email}</p>
+            </div>
           </div>
 
           {/* Logout */}
           <button
+            type="button"
             onClick={() => {
               logout();
               signOut({ callbackUrl: "/login" });
             }}
+            aria-label="Logout"
+            title={isCollapsed ? "Logout" : undefined}
             className={cn(
-              "mt-2 flex items-center gap-3 rounded-lg px-3 py-2.5",
-              "text-white/50 hover:bg-danger/10 hover:text-danger",
-              "w-full transition-all duration-200",
-              collapsed ? "justify-center" : "",
+              "mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-2.5",
+              "text-white/70 transition-colors duration-150 hover:bg-danger/15 hover:text-red-300",
+              isCollapsed ? "lg:justify-center" : "",
             )}
           >
-            <LogOut className="h-5 w-5 shrink-0" />
-            <AnimatePresence initial={false}>
-              {!collapsed && (
-                <motion.span
-                  initial={{ opacity: 0, width: 0 }}
-                  animate={{ opacity: 1, width: "auto" }}
-                  exit={{ opacity: 0, width: 0 }}
-                  transition={{ duration: 0.25, ease: "easeInOut" }}
-                  className="overflow-hidden whitespace-nowrap text-sm font-medium"
-                >
-                  Logout
-                </motion.span>
+            <LogOut className="h-5 w-5 shrink-0" aria-hidden="true" />
+            <span
+              className={cn(
+                "whitespace-nowrap text-sm font-medium",
+                isCollapsed ? "lg:hidden" : "block",
               )}
-            </AnimatePresence>
+            >
+              Logout
+            </span>
           </button>
         </div>
 
         {/* Collapse Toggle (Desktop only) */}
         <button
+          type="button"
           onClick={toggleCollapsed}
-          aria-label={collapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+          aria-label={isCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
+          aria-expanded={!isCollapsed}
           className="absolute -right-3 top-20 hidden h-6 w-6 items-center justify-center rounded-full bg-brand-orange text-white shadow-lg shadow-brand-orange/30 transition-transform hover:scale-110 lg:flex"
         >
-          {collapsed ? (
-            <ChevronRight className="ml-0.5 h-4 w-4" />
+          {isCollapsed ? (
+            <ChevronRight className="ml-0.5 h-4 w-4" aria-hidden="true" />
           ) : (
-            <ChevronLeft className="mr-0.5 h-4 w-4" />
+            <ChevronLeft className="mr-0.5 h-4 w-4" aria-hidden="true" />
           )}
         </button>
-      </motion.aside>
+      </aside>
     </>
   );
 }

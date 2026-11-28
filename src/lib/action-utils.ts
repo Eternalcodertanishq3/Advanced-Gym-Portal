@@ -1,8 +1,79 @@
 import { auth } from "@/auth";
-import { prisma } from "@/lib/prisma";
-import { Role } from "@/lib/constants";
+import { prisma, resolveTenantId } from "@/lib/prisma";
 import { LogAction } from "@prisma/client";
 import { headers } from "next/headers";
+import crypto from "crypto";
+
+const globalForSigning = globalThis as unknown as {
+  devFallbackHmacSecret?: string;
+};
+
+/**
+ * Derives a purpose-scoped HMAC signing key from server secret material.
+ * Fails closed in production if no AUTH_SECRET / NEXTAUTH_SECRET is configured.
+ */
+export function getServerSigningSecret(purpose: string): string {
+  const baseSecret =
+    process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || process.env.INTERNAL_API_SECRET;
+
+  if (!baseSecret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("CRITICAL: AUTH_SECRET or NEXTAUTH_SECRET must be set in production.");
+    }
+    if (!globalForSigning.devFallbackHmacSecret) {
+      globalForSigning.devFallbackHmacSecret = crypto.randomBytes(32).toString("hex");
+    }
+    return crypto
+      .createHmac("sha256", globalForSigning.devFallbackHmacSecret)
+      .update(purpose)
+      .digest("hex");
+  }
+
+  return crypto.createHmac("sha256", baseSecret).update(purpose).digest("hex");
+}
+
+export function signHmacToken<T extends Record<string, unknown>>(
+  payload: T,
+  purpose: string,
+  ttlMs: number,
+): string {
+  const secret = getServerSigningSecret(purpose);
+  const fullPayload = { ...payload, exp: Date.now() + ttlMs };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), "utf8").toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyHmacToken<T extends Record<string, unknown>>(
+  token: string | undefined | null,
+  purpose: string,
+): (T & { exp: number }) | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  try {
+    const secret = getServerSigningSecret(purpose);
+    const expectedSig = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+    const sigBuf = Buffer.from(sig, "utf8");
+    const expBuf = Buffer.from(expectedSig, "utf8");
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as T & {
+      exp?: number;
+    };
+    if (!parsed || typeof parsed.exp !== "number" || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed as T & { exp: number };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 🔒 GYMFLOW — Live Session & Privilege Verifier
@@ -14,6 +85,22 @@ export async function verifyActiveSession() {
 
   if (!session?.user?.id) {
     throw new Error("Unauthorized: Authentication required.");
+  }
+
+  // If impersonating, verify the original impersonator is still active and privileged
+  if (session.user.impersonatorId) {
+    const impersonator = await prisma.user.findUnique({
+      where: { id: session.user.impersonatorId },
+      select: { id: true, role: true, status: true, deletedAt: true, tenantId: true },
+    });
+    if (
+      !impersonator ||
+      impersonator.deletedAt ||
+      impersonator.status !== "ACTIVE" ||
+      (impersonator.role !== "SUPER_ADMIN" && impersonator.role !== "ADMIN")
+    ) {
+      throw new Error("Unauthorized: Impersonator session is no longer valid.");
+    }
   }
 
   const liveUser = await prisma.user.findUnique({
@@ -100,6 +187,7 @@ export async function getBranchContext() {
  */
 export async function recordAudit({
   userId,
+  tenantId,
   action,
   entityType,
   entityId,
@@ -107,6 +195,7 @@ export async function recordAudit({
   newValue,
 }: {
   userId: string;
+  tenantId?: string | null;
   action: LogAction;
   entityType: string;
   entityId?: string;
@@ -115,12 +204,14 @@ export async function recordAudit({
 }) {
   try {
     const headersList = await headers();
-    const ipAddress = headersList.get("x-forwarded-for") || "unknown";
+    const ipAddress = headersList.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
     const userAgent = headersList.get("user-agent") || "unknown";
+    const resolvedTenantId = tenantId ?? (await resolveTenantId()) ?? null;
 
     await prisma.auditLog.create({
       data: {
         userId,
+        tenantId: resolvedTenantId,
         action,
         entityType,
         entityId,
@@ -149,19 +240,15 @@ export async function checkEmergencyLock() {
     return;
   }
 
-  try {
-    const { resolveTenantId } = require("@/lib/prisma");
-    const tenantId = (await resolveTenantId()) || null;
-    const lockSetting = await prisma.gymSetting.findUnique({
-      where: { key_tenantId: { key: "emergency_lock", tenantId: tenantId || "" } },
-    });
-    if (lockSetting && lockSetting.value === true) {
-      throw new Error("System is currently under emergency lock. Operations are suspended.");
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("emergency lock")) {
-      throw err;
-    }
-    // Continue if database check fails/is unreachable
+  const tenantId = session?.user?.tenantId || (await resolveTenantId());
+  if (!tenantId) {
+    return;
+  }
+
+  const lockSetting = await prisma.gymSetting.findUnique({
+    where: { key_tenantId: { key: "emergency_lock", tenantId } },
+  });
+  if (lockSetting && lockSetting.value === true) {
+    throw new Error("System is currently under emergency lock. Operations are suspended.");
   }
 }

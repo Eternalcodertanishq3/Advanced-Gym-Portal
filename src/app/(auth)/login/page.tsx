@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { motion } from "framer-motion";
@@ -18,7 +18,7 @@ import {
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { check2FARequired, verify2FAOtp } from "@/actions/auth/two-factor-actions";
+import { check2FARequired, verify2FAOtp, resend2FAOtp } from "@/actions/auth/two-factor-actions";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 EAGLE GYM — Dashboard Consistent Login Page
@@ -35,6 +35,58 @@ const LoginPage = () => {
   const [authMethod, setAuthMethod] = useState<"password" | "magic-link">("password");
   const [show2FA, setShow2FA] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [resendingOtp, setResendingOtp] = useState(false);
+
+  useEffect(() => {
+    try {
+      const rememberedEmail = window.localStorage.getItem("gf_remembered_email");
+      if (rememberedEmail) {
+        setEmail(rememberedEmail);
+        setRememberMe(true);
+      }
+    } catch {
+      // Ignore storage access failures
+    }
+  }, []);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setOtpCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [otpCooldown]);
+
+  const handleResend2FA = async () => {
+    if (otpCooldown > 0 || resendingOtp) return;
+    setResendingOtp(true);
+    try {
+      const res = await resend2FAOtp(email.trim().toLowerCase());
+      if (res.success) {
+        setOtpCooldown(60);
+        toast.success("A new verification code was sent to your email.");
+      } else {
+        toast.error(res.error || "Could not resend code");
+      }
+    } catch {
+      toast.error("Failed to resend verification code");
+    } finally {
+      setResendingOtp(false);
+    }
+  };
+
+  const persistRememberedEmail = (normalizedEmail: string) => {
+    try {
+      if (rememberMe) {
+        window.localStorage.setItem("gf_remembered_email", normalizedEmail);
+      } else {
+        window.localStorage.removeItem("gf_remembered_email");
+      }
+    } catch {
+      // Ignore storage access failures
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,6 +101,8 @@ const LoginPage = () => {
       return;
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     if (show2FA) {
       if (twoFactorCode.length < 6) {
         toast.error("Please enter the complete 6-digit code");
@@ -56,12 +110,12 @@ const LoginPage = () => {
       }
       setIsLoading(true);
       try {
-        const verifyRes = await verify2FAOtp(email, twoFactorCode);
-        if (verifyRes.success) {
+        const verifyRes = await verify2FAOtp(normalizedEmail, twoFactorCode);
+        if (verifyRes.success && verifyRes.verificationToken) {
           const result = await signIn("credentials", {
-            email: email.trim().toLowerCase(),
+            email: normalizedEmail,
             password,
-            twoFactorVerified: "true",
+            twoFactorToken: verifyRes.verificationToken,
             redirect: false,
             callbackUrl: "/",
           });
@@ -73,6 +127,7 @@ const LoginPage = () => {
           }
 
           if (result?.ok) {
+            persistRememberedEmail(normalizedEmail);
             toast.success("Welcome back to Eagle Gym!");
             router.push("/");
             router.refresh();
@@ -92,7 +147,7 @@ const LoginPage = () => {
 
     try {
       if (authMethod === "password") {
-        const checkRes = await check2FARequired(email, password);
+        const checkRes = await check2FARequired(normalizedEmail, password);
         if (!checkRes.success) {
           toast.error(checkRes.error || "Authentication failed");
           setIsLoading(false);
@@ -101,13 +156,14 @@ const LoginPage = () => {
 
         if (checkRes.requires2FA) {
           setShow2FA(true);
+          setOtpCooldown(60);
           toast.success("Verification code sent to your email!");
           setIsLoading(false);
           return;
         }
 
         const result = await signIn("credentials", {
-          email: email.trim().toLowerCase(),
+          email: normalizedEmail,
           password,
           redirect: false,
           callbackUrl: "/",
@@ -120,6 +176,7 @@ const LoginPage = () => {
         }
 
         if (result?.ok) {
+          persistRememberedEmail(normalizedEmail);
           toast.success("Welcome back to Eagle Gym!");
           router.push("/");
           router.refresh();
@@ -252,6 +309,18 @@ const LoginPage = () => {
                   <p className="text-[10px] leading-relaxed text-txt-tertiary">
                     A secure authentication code has been sent to your registered email address.
                   </p>
+                  <button
+                    type="button"
+                    onClick={handleResend2FA}
+                    disabled={otpCooldown > 0 || resendingOtp}
+                    className="text-xs font-bold text-brand-orange transition-colors hover:text-brand-orange-hover disabled:cursor-not-allowed disabled:text-txt-tertiary"
+                  >
+                    {resendingOtp
+                      ? "Sending code..."
+                      : otpCooldown > 0
+                        ? `Resend code in ${otpCooldown}s`
+                        : "Resend verification code"}
+                  </button>
                 </div>
               </div>
             ) : (

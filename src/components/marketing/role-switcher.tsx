@@ -260,12 +260,19 @@ export function RoleSwitcher() {
           </p>
 
           {/* Interactive Role Tabs */}
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5 backdrop-blur-xl">
+          <div
+            role="tablist"
+            aria-label="Gym platform roles"
+            className="mt-10 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5 backdrop-blur-xl"
+          >
             {ROLES.map((role) => {
               const isActive = activeTab === role.id;
               return (
                 <button
                   key={role.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
                   onClick={() => setActiveTab(role.id)}
                   className={cn(
                     "relative rounded-xl px-5 py-3 text-xs font-bold tracking-wide transition-all duration-300 md:text-sm",
@@ -371,7 +378,7 @@ export function RoleSwitcher() {
                 </div>
 
                 {/* Metric Summary Cards */}
-                <div className="mb-6 grid grid-cols-3 gap-3 md:gap-4">
+                <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-3 md:gap-4">
                   {currentRole.mockUi.stats.map((stat, i) => (
                     <div
                       key={i}

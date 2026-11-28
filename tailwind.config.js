@@ -115,7 +115,18 @@ module.exports = {
   			},
   			crimson: '#FF3131',
   			'electric-cyan': '#00E5FF',
-  			'neon-green': '#39FF14'
+  			'neon-green': '#39FF14',
+  			gold: {
+  				'300': '#F5D06B',
+  				'400': '#E5A830',
+  				'500': '#C9892A',
+  				'600': '#A66F1E'
+  			},
+  			liquid: {
+  				gold: '#E5A830',
+  				amber: '#F59E0B',
+  				orange: '#E85D26'
+  			}
   		},
   		borderRadius: {
   			lg: 'var(--radius)',

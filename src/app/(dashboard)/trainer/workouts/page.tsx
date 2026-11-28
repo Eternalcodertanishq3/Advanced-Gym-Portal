@@ -17,16 +17,29 @@ export default async function TrainerWorkoutsPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
-  const workoutPlans = await prisma.workoutPlan.findMany({
-    take: 30,
-    orderBy: { createdAt: "desc" },
-    include: {
-      member: { include: { user: { select: { firstName: true, lastName: true } } } },
-    },
-  });
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+  const trainer =
+    session.user.role === "TRAINER"
+      ? await prisma.trainer.findUnique({
+          where: { userId: session.user.id },
+          select: { id: true },
+        })
+      : null;
+
+  const workoutPlans =
+    session.user.role === "TRAINER" && !trainer
+      ? []
+      : await prisma.workoutPlan.findMany({
+          where: { ...tenantFilter, ...(trainer ? { trainerId: trainer.id } : {}) },
+          take: 30,
+          orderBy: { createdAt: "desc" },
+          include: {
+            member: { include: { user: { select: { firstName: true, lastName: true } } } },
+          },
+        });
 
   return (
     <div className="flex flex-col gap-6 p-6">

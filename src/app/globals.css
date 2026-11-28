@@ -8,6 +8,20 @@
    ═══════════════════════════════════════════════════════════════ */
 
 @layer base {
+  /* ── Prevent Radix UI scrollbar layout shifting ── */
+  html {
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-inter), system-ui, sans-serif;
+    padding-right: 0px !important;
+    margin-right: 0px !important;
+  }
   :root {
     /* Surface & Background */
     --background: 40 20% 98%;        /* #FAFAF8 warm off-white */
@@ -83,17 +97,6 @@
     border-color: hsl(var(--border));
   }
 
-  html {
-    scroll-behavior: smooth;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  body {
-    @apply bg-background text-foreground;
-    font-family: var(--font-inter), system-ui, sans-serif;
-  }
-
   /* Selection */
   ::selection {
     background: rgba(232, 93, 38, 0.2);
@@ -156,11 +159,11 @@
 @layer components {
   /* ── Surface Card (Liquid Glass Edition) ── */
   .surface-card {
-    @apply bg-white/70 backdrop-blur-xl border border-white/40 shadow-sm transition-all duration-300 rounded-3xl;
+    @apply bg-white/70 backdrop-blur-xl border border-white/40 shadow-sm transition-[background-color,border-color,box-shadow] duration-300 rounded-3xl;
   }
 
   .surface-card:hover {
-    @apply bg-white/90 border-brand-orange/30 shadow-md shadow-brand-orange/10 -translate-y-0.5;
+    @apply bg-white/90 border-brand-orange/30 shadow-md shadow-brand-orange/10;
   }
 
   .dark .surface-card {
@@ -231,23 +234,23 @@
   }
 
   .badge-inactive {
-    @apply badge bg-gray-100 text-txt-tertiary;
+    @apply badge bg-muted text-muted-foreground;
   }
 
   .dark .badge-active {
-    @apply bg-success/10 text-green-400;
+    @apply bg-success/15 text-green-300;
   }
   .dark .badge-expired {
-    @apply bg-danger/10 text-red-400;
+    @apply bg-danger/15 text-red-300;
   }
   .dark .badge-frozen {
-    @apply bg-info/10 text-blue-400;
+    @apply bg-info/15 text-blue-300;
   }
   .dark .badge-pending {
-    @apply bg-warning/10 text-amber-400;
+    @apply bg-warning/15 text-amber-300;
   }
   .dark .badge-inactive {
-    @apply bg-white/5 text-gray-500;
+    @apply bg-white/10 text-slate-300;
   }
 
   /* ── Buttons ── */
@@ -386,6 +389,29 @@
   .backface-hidden {
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
+  }
+
+  .text-gold-gradient {
+    @apply bg-gradient-to-r from-liquid-gold via-liquid-amber to-liquid-orange bg-clip-text text-transparent;
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 9999px;
   }
 }
 

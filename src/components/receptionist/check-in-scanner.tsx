@@ -54,6 +54,7 @@ export function CheckInScanner({ isKiosk = false }: { isKiosk?: boolean }) {
       <CardContent className={isKiosk ? "space-y-4 px-0" : "space-y-4"}>
         <form onSubmit={handleManualScan} className="flex gap-2">
           <Input
+            aria-label="Member ID, passcode, or QR code"
             placeholder="Scan QR or enter Member ID..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -62,9 +63,9 @@ export function CheckInScanner({ isKiosk = false }: { isKiosk?: boolean }) {
           />
           <Button type="submit" disabled={loading || !query.trim()} className="shrink-0 gap-2">
             {loading ? (
-              <RefreshCw className="h-4 w-4 animate-spin" />
+              <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
-              <Search className="h-4 w-4" />
+              <Search className="h-4 w-4" aria-hidden="true" />
             )}
             Verify
           </Button>
@@ -72,6 +73,8 @@ export function CheckInScanner({ isKiosk = false }: { isKiosk?: boolean }) {
 
         {result && (
           <div
+            role="status"
+            aria-live="polite"
             className={`flex items-start gap-3 rounded-xl border p-4 ${
               result.success
                 ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"

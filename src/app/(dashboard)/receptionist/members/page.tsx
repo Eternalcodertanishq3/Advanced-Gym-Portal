@@ -17,11 +17,14 @@ export default async function ReceptionistMembersPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Safe O(1) space bound on receptionist member directory
   const members = await prisma.member.findMany({
+    where: tenantFilter,
     take: 50,
     orderBy: { joinDate: "desc" },
     include: {
@@ -65,7 +68,7 @@ export default async function ReceptionistMembersPage() {
                       </p>
                       <p className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
                         <span>{m.user.phone || "No phone"}</span>
-                        <span>•</span>
+                        <span>â€¢</span>
                         <span>Plan: {m.subscription?.plan?.name || "No Active Plan"}</span>
                       </p>
                     </div>

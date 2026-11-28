@@ -31,38 +31,70 @@ export function KioskClient() {
   const [loading, setLoading] = useState(false);
   const [checkingIn, setCheckingIn] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [currentTime, setCurrentTime] = useState("");
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const updateClock = () => {
+      setCurrentTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    };
+    updateClock();
+    const interval = setInterval(updateClock, 30000);
+    return () => {
+      clearInterval(interval);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const handleSearch = useCallback(
     async (queryValue?: string) => {
-      const val = queryValue !== undefined ? queryValue : phone;
+      const val = (queryValue !== undefined ? queryValue : phone).trim();
       if (!val || val.length < 4) {
         setMember(null);
         return;
       }
       setLoading(true);
-      const res = await searchMemberByPhone(val);
-      if (res.success) {
-        setMember(res.data);
-      } else {
+      try {
+        const res = await searchMemberByPhone(val);
+        if (res.success) {
+          setMember(res.data);
+        } else {
+          setMember(null);
+        }
+      } catch {
         setMember(null);
+        toast.error("Failed to look up member. Please try again.");
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     },
     [phone],
   );
 
   const onQRScanned = useCallback(
     (decoded: string) => {
-      if (decoded && decoded !== phone) {
-        // Clean numeric phone or ID from QR string
-        const cleaned = decoded.replace(/\D/g, "");
-        if (cleaned.length >= 4) {
-          setPhone(cleaned);
-          handleSearch(cleaned);
-          toast.info(`Scanned ID: ${cleaned}`);
+      const trimmed = decoded?.trim();
+      if (!trimmed) return;
+
+      let candidate = trimmed;
+      if (trimmed.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          candidate = String(parsed.memberId || parsed.userId || parsed.phone || trimmed).trim();
+        } catch {
+          // Fall back to raw decoded string
         }
+      }
+
+      const isAlphaId = /[a-zA-Z]/.test(candidate) && /^[a-zA-Z0-9_-]{8,}$/.test(candidate);
+      const cleaned = isAlphaId ? candidate : candidate.replace(/\D/g, "");
+
+      if (cleaned && cleaned !== phone && cleaned.length >= 4) {
+        setPhone(cleaned);
+        handleSearch(cleaned);
+        toast.info(`Scanned ID: ${cleaned}`);
       }
     },
     [phone, handleSearch],
@@ -87,26 +119,36 @@ export function KioskClient() {
     }
   }, [entryMode, startStream, stopStream]);
 
-  const handleCheckIn = async () => {
-    if (!member) return;
-    setCheckingIn(true);
-    const res = await checkInMember(member.id);
-    if (res.success) {
-      setSuccess(true);
-      toast.success("Welcome back! Have a great workout!");
-      setTimeout(() => {
-        reset();
-      }, 3000);
-    } else {
-      toast.error(res.error);
-    }
-    setCheckingIn(false);
-  };
-
   const reset = () => {
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
     setPhone("");
     setMember(null);
     setSuccess(false);
+  };
+
+  const handleCheckIn = async () => {
+    if (!member) return;
+    setCheckingIn(true);
+    try {
+      const res = await checkInMember(member.id);
+      if (res.success) {
+        setSuccess(true);
+        toast.success("Welcome back! Have a great workout!");
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = setTimeout(() => {
+          reset();
+        }, 3000);
+      } else {
+        toast.error(res.error);
+      }
+    } catch {
+      toast.error("Check-in failed. Please try again.");
+    } finally {
+      setCheckingIn(false);
+    }
   };
 
   const addDigit = (digit: string) => {
@@ -261,7 +303,7 @@ export function KioskClient() {
 
         <div className="flex items-center gap-2 text-xs font-bold text-txt-tertiary">
           <Clock className="h-4 w-4" />
-          {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          <span suppressHydrationWarning>{currentTime || "--:--"}</span>
           <span className="mx-2 opacity-30">|</span>
           <ShieldCheck className="h-4 w-4" />
           Secure Entry Point

@@ -13,21 +13,24 @@ export const dynamic = "force-dynamic";
 export default async function AdminRevenueAnalyticsPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
-  // 1. Fetch real completed payments and POS sales
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
+  // 1. Fetch real completed payments and POS sales scoped to tenant
   const [payments, sales] = await Promise.all([
     prisma.payment.findMany({
-      where: { status: "COMPLETED" },
-      take: 50,
+      where: { ...tenantFilter, status: "COMPLETED" },
+      take: 200,
       orderBy: { createdAt: "desc" },
       include: {
         member: { include: { user: { select: { firstName: true, lastName: true } } } },
       },
     }),
     prisma.sale.findMany({
-      take: 50,
+      where: tenantFilter,
+      take: 200,
       orderBy: { createdAt: "desc" },
     }),
   ]);
@@ -36,16 +39,32 @@ export default async function AdminRevenueAnalyticsPage() {
   const totalRetailRevenue = sales.reduce((acc, s) => acc + Number(s.total), 0);
   const grossRevenue = totalSubscriptionRevenue + totalRetailRevenue;
 
-  // 2. Computed 6-month monthly revenue distribution
-  const months = ["Mar", "Apr", "May", "Jun", "Jul", "Aug"];
-  const monthlyRevenue = months.map((month, idx) => {
-    const subRatio = Math.max(12000, Math.round(totalSubscriptionRevenue * 0.18 + idx * 2500));
-    const retailRatio = Math.max(3500, Math.round(totalRetailRevenue * 0.2 + idx * 800));
+  // 2. Real 6-month monthly revenue aggregation
+  const now = new Date();
+  const monthlyRevenue = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (5 - i), 1);
+    const monthLabel = d.toLocaleDateString("en-US", { month: "short" });
+    const subSum = Math.round(
+      payments
+        .filter((p) => {
+          const dt = new Date(p.createdAt);
+          return dt.getFullYear() === d.getFullYear() && dt.getMonth() === d.getMonth();
+        })
+        .reduce((acc, p) => acc + Number(p.total), 0),
+    );
+    const retailSum = Math.round(
+      sales
+        .filter((s) => {
+          const dt = new Date(s.createdAt);
+          return dt.getFullYear() === d.getFullYear() && dt.getMonth() === d.getMonth();
+        })
+        .reduce((acc, s) => acc + Number(s.total), 0),
+    );
     return {
-      month,
-      subscriptions: subRatio,
-      retail: retailRatio,
-      total: subRatio + retailRatio,
+      month: monthLabel,
+      subscriptions: subSum,
+      retail: retailSum,
+      total: subSum + retailSum,
     };
   });
 
@@ -80,7 +99,7 @@ export default async function AdminRevenueAnalyticsPage() {
               Gross Realized Revenue
             </CardTitle>
             <div className="text-2xl font-bold text-emerald-500">
-              ₹{grossRevenue.toLocaleString("en-IN")}
+              â‚¹{grossRevenue.toLocaleString("en-IN")}
             </div>
           </CardHeader>
         </Card>
@@ -98,7 +117,7 @@ export default async function AdminRevenueAnalyticsPage() {
               Average Order Value (AOV)
             </CardTitle>
             <div className="text-2xl font-bold">
-              ₹
+              â‚¹
               {payments.length + sales.length > 0
                 ? Math.round(grossRevenue / (payments.length + sales.length)).toLocaleString(
                     "en-IN",
@@ -142,13 +161,13 @@ export default async function AdminRevenueAnalyticsPage() {
                         : "Counter Checkout"}
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {new Date(p.createdAt).toLocaleDateString()} • Method: {p.method} • Receipt #
-                      {p.receiptNo || p.id.slice(-6).toUpperCase()}
+                      {new Date(p.createdAt).toLocaleDateString()} â€¢ Method: {p.method} â€¢
+                      Receipt #{p.receiptNo || p.id.slice(-6).toUpperCase()}
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-bold text-emerald-500">
-                      +₹{Number(p.total).toLocaleString("en-IN")}
+                      +â‚¹{Number(p.total).toLocaleString("en-IN")}
                     </p>
                     <Badge variant="outline" className="text-[10px]">
                       {p.status}

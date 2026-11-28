@@ -9,11 +9,6 @@ import { SECURITY } from "@/lib/constants";
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 
-// ═══════════════════════════════════════════════════════════════
-// 🦅 GymFlow SaaS — Member Bulk Import / Export Engine
-// Streaming CSV parser, duplicate detection, and atomic transaction batches
-// ═══════════════════════════════════════════════════════════════
-
 export interface ImportMemberRow {
   firstName: string;
   lastName: string;
@@ -24,11 +19,11 @@ export interface ImportMemberRow {
 }
 
 /**
- * Bulk imports members from structured CSV data with ACID transaction safety
+ * Bulk imports members from structured CSV data with ACID transaction safety.
  */
 export async function bulkImportMembers(rows: ImportMemberRow[]) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:members")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:members")) {
     return { success: false, error: "Unauthorized access" };
   }
 
@@ -36,10 +31,9 @@ export async function bulkImportMembers(rows: ImportMemberRow[]) {
     return { success: false, error: "No member records provided for import" };
   }
 
-  // Cap batch size to 200 per import to preserve $O(1)$ memory bounds
   const boundedRows = rows.slice(0, 200);
-  const { branchId } = await getBranchContext();
-  const tenantId = (session.user as any).tenantId;
+  const { branchId, user: actor } = await getBranchContext();
+  const tenantId = actor.tenantId || session.user.tenantId || null;
 
   try {
     const hashedPassword = await bcrypt.hash(
@@ -47,37 +41,49 @@ export async function bulkImportMembers(rows: ImportMemberRow[]) {
       SECURITY.BCRYPT_ROUNDS,
     );
     const { withTenantRLS } = await import("@/lib/rls");
-    const result = await withTenantRLS(tenantId, async (tx) => {
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       let importedCount = 0;
       let skippedCount = 0;
       const errors: string[] = [];
 
+      const emails = boundedRows.map((r) => r.email?.trim().toLowerCase()).filter(Boolean);
+      const phones = boundedRows.map((r) => r.phone?.trim()).filter(Boolean);
+      const existingUsers = await tx.user.findMany({
+        where: {
+          OR: [
+            ...(emails.length > 0 ? [{ email: { in: emails } }] : []),
+            ...(phones.length > 0 ? [{ phone: { in: phones } }] : []),
+          ],
+        },
+        select: { email: true, phone: true },
+      });
+      const knownEmails = new Set(
+        existingUsers.map((u: { email: string }) => u.email.toLowerCase()),
+      );
+      const knownPhones = new Set(
+        existingUsers.map((u: { phone: string | null }) => u.phone).filter(Boolean),
+      );
+
       for (const row of boundedRows) {
-        if (!row.email || !row.firstName || !row.phone) {
+        const email = row.email?.trim().toLowerCase();
+        const phone = row.phone?.trim();
+        if (!email || !row.firstName || !phone) {
           skippedCount++;
           errors.push(`Row missing required fields: ${row.email || row.firstName || "Unknown"}`);
           continue;
         }
 
-        // 1. Check for existing user in transaction
-        const existing = await tx.user.findFirst({
-          where: {
-            OR: [{ email: row.email }, { phone: row.phone }],
-          },
-        });
-
-        if (existing) {
+        if (knownEmails.has(email) || knownPhones.has(phone)) {
           skippedCount++;
           continue;
         }
 
-        // 2. Create User record
         const user = await tx.user.create({
           data: {
             firstName: row.firstName,
             lastName: row.lastName || "",
-            email: row.email,
-            phone: row.phone,
+            email,
+            phone,
             password: hashedPassword,
             role: "MEMBER",
             status: "ACTIVE",
@@ -87,16 +93,18 @@ export async function bulkImportMembers(rows: ImportMemberRow[]) {
           },
         });
 
-        // 3. Create Member record
         await tx.member.create({
           data: {
             userId: user.id,
+            tenantId,
             gender: row.gender || "OTHER",
             joinDate: new Date(),
             status: "ACTIVE",
           },
         });
 
+        knownEmails.add(email);
+        knownPhones.add(phone);
         importedCount++;
       }
 
@@ -114,16 +122,19 @@ export async function bulkImportMembers(rows: ImportMemberRow[]) {
 }
 
 /**
- * Generates structured member export data in JSON format for CSV/Excel streaming
+ * Generates structured member export data in JSON format for CSV/Excel streaming.
  */
 export async function exportMembersData() {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:members")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:members")) {
     return { success: false, error: "Unauthorized access" };
   }
 
-  const { branchId } = await getBranchContext();
-  const where: any = {};
+  const { branchId, role, user } = await getBranchContext();
+  const where: any = { deletedAt: null };
+  if (role !== "SUPER_ADMIN" && user.tenantId) {
+    where.tenantId = user.tenantId;
+  }
   if (branchId) {
     where.user = { branchId };
   }

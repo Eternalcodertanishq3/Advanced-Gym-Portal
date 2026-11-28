@@ -2,17 +2,23 @@
 
 import { prisma } from "@/lib/prisma";
 import { getBranchContext, ensureSuperAdmin } from "@/lib/action-utils";
+import { Prisma } from "@prisma/client";
 
 export async function getDashboardStats() {
   try {
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+    const startOfToday = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    );
+    const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const startOfLastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    const endOfLastMonth = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0, 23, 59, 59, 999),
+    );
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const { branchId } = await getBranchContext();
+    const { branchId, role, user } = await getBranchContext();
+    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
     const branchFilter = branchId ? { branchId } : {};
     const userBranchFilter = branchId ? { user: { branchId } } : {};
 
@@ -21,47 +27,79 @@ export async function getDashboardStats() {
       activeMembersCount,
       totalTrainers,
       activeClasses,
-      thisMonthPayments,
-      lastMonthPayments,
-      todayPayments,
+      thisMonthAgg,
+      lastMonthAgg,
+      todayAgg,
       todayCheckins,
       pendingPayments,
       newMembersThisMonth,
       expiringSoon,
       attendanceSparkline,
-      revenueSparkline,
+      revenueSparklineRows,
+      uniqueCheckinsMonth,
+      lastMonthMembers,
     ] = await Promise.all([
-      prisma.member.count({ where: userBranchFilter }),
+      prisma.member.count({ where: { ...tenantFilter, ...userBranchFilter, deletedAt: null } }),
       prisma.subscription.count({
         where: {
+          ...tenantFilter,
           ...branchFilter,
           status: "ACTIVE",
           endDate: { gte: now },
         },
       }),
-      prisma.trainer.count({ where: { ...userBranchFilter, isActive: true } }),
-      prisma.gymClass.count({ where: { ...branchFilter, isActive: true } }),
-      prisma.payment.findMany({
-        where: { ...branchFilter, status: "COMPLETED", createdAt: { gte: startOfMonth } },
-        select: { total: true },
-      }),
-      prisma.payment.findMany({
+      prisma.trainer.count({
         where: {
+          isActive: true,
+          user: {
+            ...(role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {}),
+            ...(branchId ? { branchId } : {}),
+          },
+        },
+      }),
+      prisma.gymClass.count({ where: { ...tenantFilter, ...branchFilter, isActive: true } }),
+      prisma.payment.aggregate({
+        _sum: { total: true },
+        where: {
+          ...tenantFilter,
+          ...branchFilter,
+          status: "COMPLETED",
+          createdAt: { gte: startOfMonth },
+        },
+      }),
+      prisma.payment.aggregate({
+        _sum: { total: true },
+        where: {
+          ...tenantFilter,
           ...branchFilter,
           status: "COMPLETED",
           createdAt: { gte: startOfLastMonth, lte: endOfLastMonth },
         },
-        select: { total: true },
       }),
-      prisma.payment.findMany({
-        where: { ...branchFilter, status: "COMPLETED", createdAt: { gte: startOfToday } },
-        select: { total: true },
+      prisma.payment.aggregate({
+        _sum: { total: true },
+        where: {
+          ...tenantFilter,
+          ...branchFilter,
+          status: "COMPLETED",
+          createdAt: { gte: startOfToday },
+        },
       }),
-      prisma.attendance.count({ where: { ...branchFilter, date: { gte: startOfToday } } }),
-      prisma.payment.count({ where: { ...branchFilter, status: "PENDING" } }),
-      prisma.member.count({ where: { ...userBranchFilter, joinDate: { gte: startOfMonth } } }),
+      prisma.attendance.count({
+        where: { ...tenantFilter, ...branchFilter, date: { gte: startOfToday } },
+      }),
+      prisma.payment.count({ where: { ...tenantFilter, ...branchFilter, status: "PENDING" } }),
+      prisma.member.count({
+        where: {
+          ...tenantFilter,
+          ...userBranchFilter,
+          deletedAt: null,
+          joinDate: { gte: startOfMonth },
+        },
+      }),
       prisma.subscription.count({
         where: {
+          ...tenantFilter,
           ...branchFilter,
           endDate: {
             gte: now,
@@ -69,25 +107,40 @@ export async function getDashboardStats() {
           },
         },
       }),
-      // Sparkline data (last 7 days)
       prisma.attendance.groupBy({
         by: ["date"],
-        where: { ...branchFilter, date: { gte: sevenDaysAgo } },
+        where: { ...tenantFilter, ...branchFilter, date: { gte: sevenDaysAgo } },
         _count: { _all: true },
         orderBy: { date: "asc" },
       }),
-      prisma.payment.findMany({
-        where: { ...branchFilter, status: "COMPLETED", createdAt: { gte: sevenDaysAgo } },
-        select: { total: true, createdAt: true },
-        orderBy: { createdAt: "asc" },
+      prisma.$queryRaw<Array<{ day: Date; revenue: string | number }>>`
+        SELECT DATE_TRUNC('day', "createdAt") AS day, COALESCE(SUM("total"), 0) AS revenue
+        FROM "payments"
+        WHERE "status" = 'COMPLETED'
+          AND "deletedAt" IS NULL
+          AND "createdAt" >= ${sevenDaysAgo}
+          ${role !== "SUPER_ADMIN" && user.tenantId ? Prisma.sql`AND "tenantId" = ${user.tenantId}` : Prisma.empty}
+          ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.empty}
+        GROUP BY DATE_TRUNC('day', "createdAt")
+        ORDER BY day ASC
+      `,
+      prisma.attendance.count({
+        where: { ...tenantFilter, ...branchFilter, date: { gte: startOfMonth } },
+      }),
+      prisma.member.count({
+        where: {
+          ...tenantFilter,
+          ...userBranchFilter,
+          deletedAt: null,
+          joinDate: { lt: startOfMonth },
+        },
       }),
     ]);
 
-    const monthlyRevenue = thisMonthPayments.reduce((sum, p) => sum + Number(p.total), 0);
-    const lastMonthRevenue = lastMonthPayments.reduce((sum, p) => sum + Number(p.total), 0);
-    const todayRevenue = todayPayments.reduce((sum, p) => sum + Number(p.total), 0);
+    const monthlyRevenue = Number(thisMonthAgg._sum.total || 0);
+    const lastMonthRevenue = Number(lastMonthAgg._sum.total || 0);
+    const todayRevenue = Number(todayAgg._sum.total || 0);
 
-    // Revenue Growth
     let revenueGrowth = 0;
     if (lastMonthRevenue > 0) {
       revenueGrowth = ((monthlyRevenue - lastMonthRevenue) / lastMonthRevenue) * 100;
@@ -95,21 +148,12 @@ export async function getDashboardStats() {
       revenueGrowth = 100;
     }
 
-    // Attendance Rate
     const daysPassed = now.getDate();
-    const uniqueCheckinsMonth = await prisma.attendance.count({
-      where: { date: { gte: startOfMonth } },
-    });
-
     let attendanceRate = 0;
     if (activeMembersCount > 0 && daysPassed > 0) {
       attendanceRate = (uniqueCheckinsMonth / (activeMembersCount * daysPassed)) * 100;
     }
 
-    // Member Growth
-    const lastMonthMembers = await prisma.member.count({
-      where: { ...userBranchFilter, joinDate: { lt: startOfMonth } },
-    });
     let memberGrowth = 0;
     if (lastMonthMembers > 0) {
       memberGrowth = ((totalMembers - lastMonthMembers) / lastMonthMembers) * 100;
@@ -117,7 +161,6 @@ export async function getDashboardStats() {
       memberGrowth = 100;
     }
 
-    // Conversion Rate (New Members / Total Members - simple proxy)
     const conversionRate = totalMembers > 0 ? (newMembersThisMonth / totalMembers) * 100 : 0;
 
     return {
@@ -138,7 +181,7 @@ export async function getDashboardStats() {
         newMembersThisMonth,
         expiringSoon,
         attendanceSparkline: attendanceSparkline.map((a) => a._count._all),
-        revenueSparkline: revenueSparkline.map((p) => Number(p.total)),
+        revenueSparkline: revenueSparklineRows.map((p) => Number(p.revenue || 0)),
       },
     };
   } catch (error: unknown) {
@@ -155,36 +198,71 @@ export async function getDashboardStats() {
 export async function getAnalyticsChartsData() {
   try {
     const now = new Date();
-    const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const sixMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-    const { branchId } = await getBranchContext();
+    const { branchId, role, user } = await getBranchContext();
+    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
     const branchFilter = branchId ? { branchId } : {};
-    const userBranchFilter = branchId ? { user: { branchId } } : {};
 
-    const [revenueHistory, planDistribution, dailyAttendance] = await Promise.all([
-      // Monthly Revenue (last 6 months)
-      prisma.payment.findMany({
-        where: { ...branchFilter, status: "COMPLETED", createdAt: { gte: sixMonthsAgo } },
-        select: { total: true, createdAt: true },
-        orderBy: { createdAt: "asc" },
+    const [
+      monthlyRevenueRows,
+      memberJoinsBefore,
+      monthlyMemberJoins,
+      planDistribution,
+      attendanceByDowRows,
+      plans,
+    ] = await Promise.all([
+      prisma.$queryRaw<Array<{ month: Date; revenue: string | number }>>`
+          SELECT DATE_TRUNC('month', "createdAt") AS month, COALESCE(SUM("total"), 0) AS revenue
+          FROM "payments"
+          WHERE "status" = 'COMPLETED'
+            AND "deletedAt" IS NULL
+            AND "createdAt" >= ${sixMonthsAgo}
+            ${role !== "SUPER_ADMIN" && user.tenantId ? Prisma.sql`AND "tenantId" = ${user.tenantId}` : Prisma.empty}
+            ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.empty}
+          GROUP BY DATE_TRUNC('month', "createdAt")
+          ORDER BY month ASC
+        `,
+      prisma.member.count({
+        where: {
+          ...tenantFilter,
+          ...(branchId ? { user: { branchId } } : {}),
+          deletedAt: null,
+          joinDate: { lt: sixMonthsAgo },
+        },
       }),
-      // Plan Distribution
+      prisma.$queryRaw<Array<{ month: Date; count: bigint | number }>>`
+          SELECT DATE_TRUNC('month', m."joinDate") AS month, COUNT(*)::bigint AS count
+          FROM "members" m
+          ${branchId ? Prisma.sql`JOIN "users" u ON u."id" = m."userId"` : Prisma.empty}
+          WHERE m."deletedAt" IS NULL
+            AND m."joinDate" >= ${sixMonthsAgo}
+            ${role !== "SUPER_ADMIN" && user.tenantId ? Prisma.sql`AND m."tenantId" = ${user.tenantId}` : Prisma.empty}
+            ${branchId ? Prisma.sql`AND u."branchId" = ${branchId}` : Prisma.empty}
+          GROUP BY DATE_TRUNC('month', m."joinDate")
+          ORDER BY month ASC
+        `,
       prisma.subscription.groupBy({
         by: ["planId"],
         _count: { _all: true },
-        where: { ...branchFilter, status: "ACTIVE" },
+        where: { ...tenantFilter, ...branchFilter, status: "ACTIVE" },
       }),
-      // Daily Attendance (Avg by day of week)
-      prisma.attendance.findMany({
-        where: {
-          ...branchFilter,
-          date: { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) },
-        },
-        select: { date: true },
+      prisma.$queryRaw<Array<{ dow: number; count: bigint | number }>>`
+          SELECT EXTRACT(DOW FROM "date")::int AS dow, COUNT(*)::bigint AS count
+          FROM "attendance"
+          WHERE "deletedAt" IS NULL
+            AND "date" >= ${thirtyDaysAgo}
+            ${role !== "SUPER_ADMIN" && user.tenantId ? Prisma.sql`AND "tenantId" = ${user.tenantId}` : Prisma.empty}
+            ${branchId ? Prisma.sql`AND "branchId" = ${branchId}` : Prisma.empty}
+          GROUP BY EXTRACT(DOW FROM "date")
+        `,
+      prisma.plan.findMany({
+        where: tenantFilter,
+        select: { id: true, name: true },
       }),
     ]);
 
-    // Process Revenue History (Last 6 months including current)
     const months = [
       "Jan",
       "Feb",
@@ -199,73 +277,52 @@ export async function getAnalyticsChartsData() {
       "Nov",
       "Dec",
     ];
+    const revMap = new Map<string, number>();
+    for (const row of monthlyRevenueRows) {
+      const d = new Date(row.month);
+      revMap.set(`${d.getUTCFullYear()}-${d.getUTCMonth()}`, Number(row.revenue || 0));
+    }
+
+    const joinMap = new Map<string, number>();
+    for (const row of monthlyMemberJoins) {
+      const d = new Date(row.month);
+      joinMap.set(`${d.getUTCFullYear()}-${d.getUTCMonth()}`, Number(row.count || 0));
+    }
+
+    let runningMembers = memberJoinsBefore;
     const revenueData = [];
-
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const monthName = months[d.getMonth()];
-
-      // Calculate revenue for this specific month
-      const monthRevenue = revenueHistory.reduce((sum, p) => {
-        const pDate = new Date(p.createdAt);
-        if (pDate.getMonth() === d.getMonth() && pDate.getFullYear() === d.getFullYear()) {
-          return sum + Number(p.total);
-        }
-        return sum;
-      }, 0);
-
-      // Estimate members (current active count for current month, slightly less for historical)
-      const isCurrentMonth = i === 0;
-      const memberEstimate = isCurrentMonth
-        ? await prisma.subscription.count({ where: { ...branchFilter, status: "ACTIVE" } })
-        : Math.max(
-            0,
-            Math.floor(
-              await prisma.member.count({
-                where: {
-                  ...userBranchFilter,
-                  joinDate: { lte: new Date(d.getFullYear(), d.getMonth() + 1, 0) },
-                },
-              }),
-            ),
-          );
-
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${d.getUTCMonth()}`;
+      runningMembers += joinMap.get(key) || 0;
       revenueData.push({
-        month: monthName,
-        revenue: monthRevenue,
-        members: memberEstimate,
+        month: months[d.getUTCMonth()],
+        revenue: revMap.get(key) || 0,
+        members: runningMembers,
       });
     }
 
-    // Process Plan Distribution
-    const plans = await prisma.plan.findMany({ select: { id: true, name: true } });
     const colors = ["#F97316", "#0F172A", "#64748B", "#94A3B8"];
-
     const totalSubs = planDistribution.reduce((sum, pd) => sum + pd._count._all, 0);
 
     const categoryData = planDistribution.map((pd, index) => {
       const count = pd._count._all;
       const percentage = totalSubs > 0 ? Math.round((count / totalSubs) * 100) : 0;
-
       return {
         name: plans.find((p) => p.id === pd.planId)?.name || "Unknown",
         value: count,
-        percentage: percentage, // Ensure this is explicitly named
+        percentage,
         color: colors[index % colors.length],
       };
     });
 
-    // Process Attendance
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const attendanceByDay = dailyAttendance.reduce((acc: any, a) => {
-      const day = days[new Date(a.date).getDay()];
-      acc[day] = (acc[day] || 0) + 1;
-      return acc;
-    }, {});
-
-    const attendanceData = days.map((day) => ({
+    const dowMap = new Map<number, number>(
+      attendanceByDowRows.map((r) => [Number(r.dow), Number(r.count || 0)]),
+    );
+    const attendanceData = days.map((day, idx) => ({
       day,
-      count: Math.round((attendanceByDay[day] || 0) / 4), // Avg over 4 weeks
+      count: Math.round((dowMap.get(idx) || 0) / 4),
     }));
 
     return {
@@ -284,11 +341,17 @@ export async function getAnalyticsChartsData() {
 
 export async function getDashboardActivity() {
   try {
-    const { branchId } = await getBranchContext();
-    const branchFilter = branchId ? { user: { branchId } } : {};
+    const { branchId, role, user } = await getBranchContext();
+    const where: any = {};
+    if (role !== "SUPER_ADMIN" && user.tenantId) {
+      where.tenantId = user.tenantId;
+    }
+    if (branchId) {
+      where.user = { branchId };
+    }
 
     const activities = await prisma.auditLog.findMany({
-      where: branchFilter,
+      where,
       take: 10,
       orderBy: { createdAt: "desc" },
       include: {
@@ -323,11 +386,13 @@ export async function getDashboardSchedules() {
   try {
     const now = new Date();
     const today = now.getDay();
-    const { branchId } = await getBranchContext();
+    const { branchId, role, user } = await getBranchContext();
+    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
     const branchFilter = branchId ? { branchId } : {};
 
     const classes = await prisma.gymClass.findMany({
       where: {
+        ...tenantFilter,
         ...branchFilter,
         isActive: true,
       },
@@ -341,19 +406,20 @@ export async function getDashboardSchedules() {
         },
         schedules: {
           where: { dayOfWeek: today },
+          include: {
+            _count: { select: { bookings: { where: { status: "CONFIRMED" } } } },
+          },
         },
       },
+      take: 100,
     });
 
-    // Flatten and process
     const scheduleItems = classes.flatMap((c) =>
       c.schedules.map((s) => {
         const [startHours, startMinutes] = s.startTime.split(":").map(Number);
 
         const startTime = new Date();
         startTime.setHours(startHours, startMinutes, 0, 0);
-
-        // Calculate end time using duration
         const endTime = new Date(startTime.getTime() + c.duration * 60000);
 
         let status: "upcoming" | "ongoing" | "completed" = "upcoming";
@@ -368,7 +434,7 @@ export async function getDashboardSchedules() {
           trainer: `${c.trainer.user.firstName} ${c.trainer.user.lastName}`,
           room: s.room,
           status,
-          attendees: 0, // Placeholder, can be linked to bookings if available
+          attendees: s._count.bookings,
           maxCapacity: c.maxCapacity,
         };
       }),
@@ -387,32 +453,35 @@ export async function getSuperAdminRevenueStats() {
   await ensureSuperAdmin();
   try {
     const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const twelveMonthsAgo = new Date(now.getFullYear() - 1, now.getMonth(), 1);
+    const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const twelveMonthsAgo = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), 1));
 
-    const [thisMonthPayments, allPayments, activeMembers, expiredThisMonth] = await Promise.all([
-      prisma.payment.findMany({
-        where: { status: "COMPLETED", createdAt: { gte: startOfMonth } },
-        select: { total: true },
+    const [thisMonthAgg, monthlyRows, activeMembers, expiredThisMonth] = await Promise.all([
+      prisma.payment.aggregate({
+        _sum: { total: true },
+        where: { status: "COMPLETED", deletedAt: null, createdAt: { gte: startOfMonth } },
       }),
-      prisma.payment.findMany({
-        where: { status: "COMPLETED", createdAt: { gte: twelveMonthsAgo } },
-        select: { total: true, createdAt: true },
-        orderBy: { createdAt: "asc" },
-      }),
-      prisma.member.count({ where: { status: "ACTIVE" } }),
+      prisma.$queryRaw<Array<{ month: Date; revenue: string | number }>>`
+        SELECT DATE_TRUNC('month', "createdAt") AS month, COALESCE(SUM("total"), 0) AS revenue
+        FROM "payments"
+        WHERE "status" = 'COMPLETED'
+          AND "deletedAt" IS NULL
+          AND "createdAt" >= ${twelveMonthsAgo}
+        GROUP BY DATE_TRUNC('month', "createdAt")
+        ORDER BY month ASC
+      `,
+      prisma.member.count({ where: { status: "ACTIVE", deletedAt: null } }),
       prisma.subscription.count({ where: { status: "EXPIRED", endDate: { gte: startOfMonth } } }),
     ]);
 
-    const mrr = thisMonthPayments.reduce((sum, p) => sum + Number(p.total), 0);
+    const mrr = Number(thisMonthAgg._sum.total || 0);
     const arr = mrr * 12;
 
     let churnRate = 0;
-    if (activeMembers > 0) {
+    if (activeMembers + expiredThisMonth > 0) {
       churnRate = (expiredThisMonth / (activeMembers + expiredThisMonth)) * 100;
     }
 
-    // Process sparkline for last 12 months
     const months = [
       "Jan",
       "Feb",
@@ -427,23 +496,21 @@ export async function getSuperAdminRevenueStats() {
       "Nov",
       "Dec",
     ];
-    const last12Months = Array.from({ length: 12 }, (_, i) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - (11 - i), 1);
-      return months[d.getMonth()];
-    });
+    const revMap = new Map<string, number>();
+    for (const row of monthlyRows) {
+      const d = new Date(row.month);
+      revMap.set(`${d.getUTCFullYear()}-${d.getUTCMonth()}`, Number(row.revenue || 0));
+    }
 
-    const revenueByMonth = allPayments.reduce((acc: any, p) => {
-      const d = new Date(p.createdAt);
-      const key = months[d.getMonth()];
-      acc[key] = (acc[key] || 0) + Number(p.total);
-      return acc;
-    }, {});
+    const sparklineData: number[] = [];
+    const chartData: Array<{ name: string; revenue: number }> = [];
 
-    const sparklineData = last12Months.map((m) => revenueByMonth[m] || 0);
-    const chartData = last12Months.map((m) => ({
-      name: m,
-      revenue: revenueByMonth[m] || 0,
-    }));
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const rev = revMap.get(`${d.getUTCFullYear()}-${d.getUTCMonth()}`) || 0;
+      sparklineData.push(rev);
+      chartData.push({ name: months[d.getUTCMonth()], revenue: rev });
+    }
 
     return {
       success: true,

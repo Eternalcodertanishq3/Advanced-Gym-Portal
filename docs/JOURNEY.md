@@ -24,7 +24,7 @@ timeline
     Phase 3 : Native PostgreSQL RLS Migration : Automated Dunning State Machine : GDPR PII Anonymization Engine
     Phase 4 : Webhook Dunning Integration : /api/health Telemetry API : Dual-Tier Upstash Redis Limiter
     Phase 5 : 0-Byte Stub Cleanup : Complete Sub-Route Implementation across 6 Roles : 504 Active Tracked Files
-    Phase 6 : Repo-Wide withTenantRLS Wiring : Deep Interactive Recharts Analytics : 47/47 Passing Test Suites
+    Phase 6 : Repo-Wide withTenantRLS Wiring : Deep Interactive Recharts Analytics : 49/49 Passing Test Suites
 ```
 
 ---
@@ -75,8 +75,11 @@ timeline
 * **What We Faced:** Relying on application-only `where: { tenantId }` filters is error-prone. Initial pilot RLS was only wired to one server action.
 * **Why It Happened:** Mutating actions across inventory, attendance, staff, classes, and webhooks still ran on bare `$transaction`.
 * **How We Solved It:**
-  - Upgraded [`src/lib/rls.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/rls.ts) with 100% parameterized `SELECT set_config('app.current_tenant_id', ${effectiveTenantId}, true)`.
+  - Upgraded [`src/lib/rls.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/rls.ts) with 100% parameterized, fail-closed `SELECT set_config('app.current_tenant_id', ${tenantId}, true)`.
   - Systematically wired `withTenantRLS` across all 14 mutating server actions, dunning recovery, and webhooks.
+  - Added `tenantId` to JWT/session pipeline (`src/auth.ts`, `src/auth.config.ts`, `src/next-auth.d.ts`) so tenant context is always available.
+  - Converted `withTenantRLS` to fail-closed mode — throws `TENANT_CONTEXT_MISSING` instead of silently falling back to `SUPER_ADMIN_BYPASS`.
+  - Created shared `requireTenantContext()` guard (`src/lib/tenant-guard.ts`) for consistent ownership checks.
 * **Files Hardened:** [`src/lib/rls.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/rls.ts), all files in `src/actions/admin/`, [`src/lib/dunning-service.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/dunning-service.ts), [`src/app/api/webhook/razorpay/route.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/app/api/webhook/razorpay/route.ts)
 
 ---
@@ -115,7 +118,7 @@ timeline
 
 | Category | Test Suite / Check | Result | Verification Standard |
 | :--- | :--- | :---: | :--- |
-| **All Automated Tests** | `npm test` (8 Test Suites) | 🟢 **PASS (47/47 Passed)** | Rate limiting, GDPR tokens, Dunning cutoffs, Turnstile cooldown, RLS isolation, Auth, Pusher, Concurrency |
+| **All Automated Tests** | `npm test` (8 Test Suites) | 🟢 **PASS (49/49 Passed)** | Rate limiting, GDPR tokens, Dunning cutoffs, Turnstile cooldown, RLS isolation, Auth, Pusher, Concurrency |
 | **Type Safety** | `npx tsc --noEmit` | 🟢 **0 Errors** | Strict TypeScript compilation across all 504 files |
 | **Code Style** | ESLint (`--max-warnings 0`) & Prettier | 🟢 **Clean** | Zero linter warnings, clean AST formatting |
 | **Git Tree** | `git status` | 🟢 **Clean** | All hardened features tracked and committed to `main` |
@@ -125,7 +128,7 @@ timeline
 ## 🏁 Final Architecture Status
 
 GymFlow SaaS is now:
-- 🛡️ **Database RLS Enforced** (Parameterized session variables across all 14 mutating actions)
+- 🛡️ **Database RLS Enforced** (Fail-closed parameterized session variables with JWT-sourced tenantId across all 14 mutating actions)
 - 🔒 **Concurrency & Race-Condition Safe** (Atomic Prisma Transactions)
 - 💳 **Revenue & Recovery Automated** (Razorpay Webhook Dunning Lifecycle)
 - ⚖️ **Legally Compliant** (GDPR / DPDP Right-to-be-Forgotten & Portability)

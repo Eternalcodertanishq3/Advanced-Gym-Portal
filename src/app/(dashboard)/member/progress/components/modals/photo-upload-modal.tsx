@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { Plus, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -23,17 +24,27 @@ interface PhotoUploadModalProps {
 }
 
 export function PhotoUploadModal({ isOpen, onClose, latestWeight }: PhotoUploadModalProps) {
+  const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [photoType, setPhotoType] = useState("FRONT");
   const [weight, setWeight] = useState(latestWeight || "");
 
+  useEffect(() => {
+    return () => {
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const selectedFile = e.target.files[0];
       setFile(selectedFile);
-      setPreview(URL.createObjectURL(selectedFile));
+      setPreview((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return URL.createObjectURL(selectedFile);
+      });
     }
   };
 
@@ -55,7 +66,7 @@ export function PhotoUploadModal({ isOpen, onClose, latestWeight }: PhotoUploadM
       if (res.success) {
         toast.success("Progress photo uploaded!");
         onClose();
-        window.location.reload();
+        router.refresh();
       } else {
         toast.error(res.error || "Upload failed");
       }

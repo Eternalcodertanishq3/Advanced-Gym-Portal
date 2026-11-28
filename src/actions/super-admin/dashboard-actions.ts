@@ -17,68 +17,63 @@ export async function getDashboardStats() {
       activeMembersCount,
       activeStaffCount,
       recentLogs,
-      dailyRevenue,
-      dailyMembers,
+      dailyRevenueRows,
+      dailyMemberRows,
       prevRevenue,
       prevMembers,
       activeBranches,
       activeBranchesList,
       revenueByBranch,
     ] = await Promise.all([
-      // Total Revenue
       prisma.payment.aggregate({
         _sum: { total: true },
-        where: { status: "COMPLETED" },
+        where: { status: "COMPLETED", deletedAt: null },
       }),
-      // Active Members Count
       prisma.member.count({
-        where: { status: "ACTIVE" },
+        where: { status: "ACTIVE", deletedAt: null },
       }),
-      // Staff Count
       prisma.user.count({
         where: {
           role: {
             in: [Role.SUPER_ADMIN, Role.ADMIN, Role.RECEPTIONIST, Role.TRAINER, Role.WORKER],
           },
           status: "ACTIVE",
+          deletedAt: null,
         },
       }),
-      // Recent Audit Logs
       prisma.auditLog.findMany({
         take: 5,
         orderBy: { createdAt: "desc" },
         include: { user: { select: { firstName: true, lastName: true, email: true } } },
       }),
-      // Daily Revenue for Sparkline (Last 7 Days)
-      prisma.payment.findMany({
-        where: {
-          status: "COMPLETED",
-          createdAt: { gte: last7Days },
-        },
-        select: { total: true, createdAt: true },
-      }),
-      // Daily Members for Sparkline (Last 7 Days)
-      prisma.member.findMany({
-        where: { joinDate: { gte: last7Days } },
-        select: { joinDate: true },
-      }),
-      // Previous Revenue for Trend
+      prisma.$queryRaw<Array<{ day: Date; revenue: string | number }>>`
+        SELECT DATE_TRUNC('day', "createdAt") AS day, COALESCE(SUM("total"), 0) AS revenue
+        FROM "payments"
+        WHERE "status" = 'COMPLETED' AND "deletedAt" IS NULL AND "createdAt" >= ${last7Days}
+        GROUP BY DATE_TRUNC('day', "createdAt")
+        ORDER BY day ASC
+      `,
+      prisma.$queryRaw<Array<{ day: Date; count: bigint | number }>>`
+        SELECT DATE_TRUNC('day', "joinDate") AS day, COUNT(*)::bigint AS count
+        FROM "members"
+        WHERE "deletedAt" IS NULL AND "joinDate" >= ${last7Days}
+        GROUP BY DATE_TRUNC('day', "joinDate")
+        ORDER BY day ASC
+      `,
       prisma.payment.aggregate({
         _sum: { total: true },
         where: {
           status: "COMPLETED",
+          deletedAt: null,
           createdAt: { gte: prev7Days, lt: last7Days },
         },
       }),
-      // Previous Members for Trend
       prisma.member.count({
-        where: { joinDate: { gte: prev7Days, lt: last7Days } },
+        where: { joinDate: { gte: prev7Days, lt: last7Days }, deletedAt: null },
       }),
-      // Active Branches Count
       prisma.branch.count({
         where: { status: "ACTIVE" },
       }),
-      // Branch Performance Comparison
       prisma.branch.findMany({
         where: { status: "ACTIVE" },
         select: {
@@ -88,16 +83,15 @@ export async function getDashboardStats() {
             select: { users: { where: { role: "MEMBER", status: "ACTIVE" } } },
           },
         },
+        take: 50,
       }),
-      // Revenue by Branch
       prisma.payment.groupBy({
         by: ["branchId"],
-        where: { status: "COMPLETED" },
+        where: { status: "COMPLETED", deletedAt: null },
         _sum: { total: true },
       }),
     ]);
 
-    // Map branch names to revenue and member counts
     const branchComparison = activeBranchesList.map((b) => {
       const revenue = revenueByBranch.find((r) => r.branchId === b.id)?._sum?.total || 0;
       return {
@@ -110,25 +104,23 @@ export async function getDashboardStats() {
     const totalRevenue = Number(revenueResult._sum.total || 0);
     const previousRevenueValue = Number(prevRevenue._sum.total || 0);
 
-    // Process Sparklines (Group by day in JS for better control)
     const revenueSparkline = Array(7).fill(0);
     const membersSparkline = Array(7).fill(0);
 
-    dailyRevenue.forEach((p) => {
+    for (const r of dailyRevenueRows) {
       const dayIdx = Math.floor(
-        (new Date(p.createdAt).getTime() - last7Days.getTime()) / (24 * 60 * 60 * 1000),
+        (new Date(r.day).getTime() - last7Days.getTime()) / (24 * 60 * 60 * 1000),
       );
-      if (dayIdx >= 0 && dayIdx < 7) revenueSparkline[dayIdx] += Number(p.total || 0);
-    });
+      if (dayIdx >= 0 && dayIdx < 7) revenueSparkline[dayIdx] += Number(r.revenue || 0);
+    }
 
-    dailyMembers.forEach((m) => {
+    for (const m of dailyMemberRows) {
       const dayIdx = Math.floor(
-        (new Date(m.joinDate).getTime() - last7Days.getTime()) / (24 * 60 * 60 * 1000),
+        (new Date(m.day).getTime() - last7Days.getTime()) / (24 * 60 * 60 * 1000),
       );
-      if (dayIdx >= 0 && dayIdx < 7) membersSparkline[dayIdx] += 1;
-    });
+      if (dayIdx >= 0 && dayIdx < 7) membersSparkline[dayIdx] += Number(m.count || 0);
+    }
 
-    // Calculate Trends
     const revenueTrend =
       previousRevenueValue === 0
         ? "+0.0%"
@@ -164,14 +156,11 @@ export async function getSystemHealth() {
   await ensurePermission("manage:system");
   try {
     const now = new Date();
-    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
 
-    // 1. Check Database Heartbeat
     const dbStart = Date.now();
     await prisma.$queryRaw`SELECT 1`;
     const dbLatency = Date.now() - dbStart;
 
-    // 2. Check Payments Health (Any FAILED payments in last 24h)
     const failedPayments = await prisma.payment.count({
       where: {
         status: "FAILED",
@@ -179,7 +168,6 @@ export async function getSystemHealth() {
       },
     });
 
-    // 3. Check Backup Health (Any FAILED backups recently)
     const failedBackups = await prisma.backup.count({
       where: {
         status: "FAILED",
@@ -207,7 +195,7 @@ export async function getSystemHealth() {
         },
       },
     };
-  } catch (error) {
+  } catch {
     return {
       success: false,
       error: "System health check failed",

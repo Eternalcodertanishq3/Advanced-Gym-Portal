@@ -16,12 +16,7 @@ import { revalidatePath } from "next/cache";
  */
 export async function exportMemberData(memberId: string) {
   const session = await auth();
-  if (
-    !session?.user ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.id !== memberId)
-  ) {
+  if (!session?.user?.id) {
     return { success: false, error: "Unauthorized access" };
   }
 
@@ -32,6 +27,7 @@ export async function exportMemberData(memberId: string) {
         user: {
           select: {
             id: true,
+            tenantId: true,
             firstName: true,
             lastName: true,
             email: true,
@@ -46,6 +42,7 @@ export async function exportMemberData(memberId: string) {
         },
         payments: {
           orderBy: { createdAt: "desc" },
+          take: 100,
         },
         attendance: {
           take: 100,
@@ -53,6 +50,7 @@ export async function exportMemberData(memberId: string) {
         },
         classBookings: {
           include: { schedule: { include: { class: true } } },
+          take: 100,
         },
         dietPlans: true,
         workoutPlans: true,
@@ -60,6 +58,20 @@ export async function exportMemberData(memberId: string) {
     });
 
     if (!member) return { success: false, error: "Member profile not found" };
+
+    const isOwner = member.userId === session.user.id;
+    const isAdmin = session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN";
+    if (!isOwner && !isAdmin) {
+      return { success: false, error: "Unauthorized access" };
+    }
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      member.user.tenantId &&
+      member.user.tenantId !== session.user.tenantId
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant export denied" };
+    }
 
     return {
       success: true,
@@ -87,12 +99,15 @@ export async function anonymizeMemberData(memberId: string) {
   }
 
   try {
-    const tenantId = (session.user as any).tenantId;
+    const tenantId = session.user.tenantId;
     const { withTenantRLS } = await import("@/lib/rls");
 
-    const result = await withTenantRLS(tenantId, async (tx) => {
-      const member = await tx.member.findUnique({
-        where: { id: memberId },
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+      const member = await tx.member.findFirst({
+        where: {
+          id: memberId,
+          ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
+        },
         include: { user: true },
       });
 
@@ -170,7 +185,7 @@ export async function exportTenantData(tenantId: string) {
   const session = await auth();
   if (
     !session?.user ||
-    (session.user.role !== "SUPER_ADMIN" && (session.user as any).tenantId !== tenantId)
+    (session.user.role !== "SUPER_ADMIN" && session.user.tenantId !== tenantId)
   ) {
     return { success: false, error: "Unauthorized" };
   }

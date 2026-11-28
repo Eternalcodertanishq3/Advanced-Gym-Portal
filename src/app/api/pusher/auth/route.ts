@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
+import { verifyActiveSession } from "@/lib/action-utils";
 import { pusherServer } from "@/lib/pusher-server";
+import { rateLimit } from "@/lib/rate-limit";
 
 /**
  * ═══════════════════════════════════════════════════════════════
@@ -10,12 +11,30 @@ import { pusherServer } from "@/lib/pusher-server";
  * private-user-{userId} channel and their active tenant's
  * private-tenant-{tenantId} channel.
  */
+
+const STAFF_ROLES = new Set([
+  "SUPER_ADMIN",
+  "ADMIN",
+  "MANAGER",
+  "RECEPTIONIST",
+  "TRAINER",
+  "WORKER",
+]);
+
 export async function POST(req: Request) {
   try {
-    const session = await auth();
-
-    if (!session?.user?.id) {
+    let liveUser: Awaited<ReturnType<typeof verifyActiveSession>>;
+    try {
+      liveUser = await verifyActiveSession();
+    } catch {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const forwarded = req.headers.get("x-forwarded-for");
+    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+    const limiter = await rateLimit(`api:pusher:auth:${liveUser.id}:${ip}`, 60, 60);
+    if (!limiter.success) {
+      return NextResponse.json({ error: "Too many authorization requests" }, { status: 429 });
     }
 
     let socketId: string | null = null;
@@ -24,14 +43,16 @@ export async function POST(req: Request) {
     const contentType = req.headers.get("content-type") || "";
 
     if (contentType.includes("application/json")) {
-      const body = await req.json();
-      socketId = body.socket_id;
-      channelName = body.channel_name;
+      const body = await req.json().catch(() => ({}));
+      socketId = typeof body.socket_id === "string" ? body.socket_id : null;
+      channelName = typeof body.channel_name === "string" ? body.channel_name : null;
     } else {
       // Standard Pusher JS client sends x-www-form-urlencoded
       const formData = await req.formData();
-      socketId = formData.get("socket_id") as string;
-      channelName = formData.get("channel_name") as string;
+      const rawSocketId = formData.get("socket_id");
+      const rawChannelName = formData.get("channel_name");
+      socketId = typeof rawSocketId === "string" ? rawSocketId : null;
+      channelName = typeof rawChannelName === "string" ? rawChannelName : null;
     }
 
     if (!socketId || !channelName) {
@@ -41,52 +62,61 @@ export async function POST(req: Request) {
       );
     }
 
-    const currentUserId = session.user.id;
-    const currentUserRole = session.user.role;
-    const currentTenantId = (session.user as any).tenantId;
+    if (!/^\d+\.\d+$/.test(socketId) || !/^[a-zA-Z0-9_=-]{1,164}$/.test(channelName)) {
+      return NextResponse.json({ error: "Invalid socket_id or channel_name" }, { status: 400 });
+    }
+
+    const currentUserId = liveUser.id;
+    const currentUserRole = liveUser.role;
+    const currentTenantId = liveUser.tenantId;
 
     // 1. Authorize Private User Channel: private-user-{userId}
     if (channelName.startsWith("private-user-")) {
-      const targetUserId = channelName.replace("private-user-", "");
-      if (targetUserId !== currentUserId && currentUserRole !== "SUPER_ADMIN") {
+      const targetUserId = channelName.slice("private-user-".length);
+      if (!targetUserId || (targetUserId !== currentUserId && currentUserRole !== "SUPER_ADMIN")) {
         console.warn(
           `Security Alert: User ${currentUserId} attempted cross-user subscription to ${channelName}`,
         );
         return NextResponse.json({ error: "Forbidden channel access" }, { status: 403 });
       }
     }
-    // 2. Authorize Private Tenant Channel: private-tenant-{tenantId}
+    // 2. Authorize Staff-Scoped Tenant Channel: private-tenant-{tenantId}-staff
+    else if (channelName.startsWith("private-tenant-") && channelName.endsWith("-staff")) {
+      const targetTenantId = channelName.slice(
+        "private-tenant-".length,
+        channelName.length - "-staff".length,
+      );
+      const isAuthorizedStaff =
+        currentUserRole === "SUPER_ADMIN" ||
+        (Boolean(currentTenantId) &&
+          targetTenantId === currentTenantId &&
+          STAFF_ROLES.has(currentUserRole));
+      if (!isAuthorizedStaff) {
+        return NextResponse.json({ error: "Forbidden staff channel access" }, { status: 403 });
+      }
+    }
+    // 3. Authorize Private Tenant Broadcast Channel: private-tenant-{tenantId} (Fail-Closed)
     else if (channelName.startsWith("private-tenant-")) {
-      const targetTenantId = channelName.replace("private-tenant-", "");
-      if (
-        currentTenantId &&
-        targetTenantId !== currentTenantId &&
-        currentUserRole !== "SUPER_ADMIN"
-      ) {
+      const targetTenantId = channelName.slice("private-tenant-".length);
+      const isAuthorizedTenantMember =
+        currentUserRole === "SUPER_ADMIN" ||
+        (Boolean(currentTenantId) && targetTenantId === currentTenantId);
+      if (!targetTenantId || !isAuthorizedTenantMember) {
         console.warn(
           `Security Alert: User ${currentUserId} attempted cross-tenant subscription to ${channelName}`,
         );
         return NextResponse.json({ error: "Forbidden tenant channel access" }, { status: 403 });
       }
     }
-    // 3. Reject any unauthorized or unrecognized private/presence channels
-    else if (channelName.startsWith("private-") || channelName.startsWith("presence-")) {
-      if (currentUserRole !== "SUPER_ADMIN") {
-        return NextResponse.json({ error: "Unauthorized channel access" }, { status: 403 });
-      }
+    // 4. Reject any unrecognized private/presence/public channels unless SUPER_ADMIN
+    else if (currentUserRole !== "SUPER_ADMIN") {
+      return NextResponse.json({ error: "Unauthorized channel access" }, { status: 403 });
     }
 
     const authResponse = pusherServer.authorizeChannel(socketId, channelName);
     return NextResponse.json(authResponse);
   } catch (error: unknown) {
     console.error("Pusher channel auth failure:", error);
-    return NextResponse.json(
-      {
-        error:
-          (error instanceof Error ? error.message : String(error)) ||
-          "Channel authorization failed",
-      },
-      { status: 500 },
-    );
+    return NextResponse.json({ error: "Channel authorization failed" }, { status: 500 });
   }
 }

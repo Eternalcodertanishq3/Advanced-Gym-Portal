@@ -12,10 +12,13 @@ export const dynamic = "force-dynamic";
 export default async function AdminClassSchedulesPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
   const classes = await prisma.gymClass.findMany({
+    where: tenantFilter,
     take: 30,
     orderBy: { createdAt: "desc" },
     include: {

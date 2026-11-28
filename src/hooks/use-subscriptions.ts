@@ -1,14 +1,13 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { getSubscriptions } from "@/actions/admin/subscription-management-actions";
 
-export function useSubscriptions() {
-  const queryClient = useQueryClient();
-
+export function useSubscriptions(page = 1, limit = 10, search = "") {
   const query = useQuery({
-    queryKey: ["subscriptions"],
+    queryKey: ["subscriptions", page, limit, search],
     queryFn: async () => {
-      // Replace with actual API call
-      const res = await fetch("/api/subscriptions");
-      return res.json();
+      const res = await getSubscriptions(page, limit, search);
+      if (!res.success) throw new Error(res.error as string);
+      return res.data;
     },
   });
 

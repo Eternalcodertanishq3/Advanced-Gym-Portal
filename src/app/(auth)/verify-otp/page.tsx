@@ -1,30 +1,56 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { ShieldCheck, ArrowLeft, RefreshCw, ArrowRight } from "lucide-react";
+import { ShieldCheck, ArrowLeft, RefreshCw, ArrowRight, Mail } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { verify2FAOtp, resend2FAOtp } from "@/actions/auth/two-factor-actions";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 EAGLE GYM — Dashboard Consistent OTP Verification Page
 // ═══════════════════════════════════════════════════════════════
 
-export default function VerifyOTPPage() {
+function VerifyOTPContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialEmail = searchParams.get("email") || "";
+
+  const [email, setEmail] = useState(initialEmail);
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [isLoading, setIsLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [countdown, setCountdown] = useState(59);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const timer = setInterval(() => {
+      setCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [countdown]);
+
   const handleChange = (index: number, value: string) => {
-    if (value.length > 1) value = value[value.length - 1];
+    const clean = value.replace(/\D/g, "");
+    if (clean.length > 1) {
+      const digits = clean.slice(0, 6).split("");
+      const next = [...otp];
+      digits.forEach((d, idx) => {
+        if (index + idx < 6) next[index + idx] = d;
+      });
+      setOtp(next);
+      const focusIdx = Math.min(index + digits.length, 5);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
     const newOtp = [...otp];
-    newOtp[index] = value;
+    newOtp[index] = clean;
     setOtp(newOtp);
 
-    if (value && index < 5) {
+    if (clean && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
   };
@@ -37,6 +63,12 @@ export default function VerifyOTPPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail) {
+      toast.error("Please enter your account email address");
+      return;
+    }
+
     const otpString = otp.join("");
     if (otpString.length < 6) {
       toast.error("Please enter the complete 6-digit code");
@@ -45,15 +77,40 @@ export default function VerifyOTPPage() {
 
     setIsLoading(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      toast.success("Identity verified!");
-      router.push("/");
+      const res = await verify2FAOtp(trimmedEmail, otpString);
+      if (res.success) {
+        toast.success("Identity verified!");
+        router.push("/login");
+        router.refresh();
+      } else {
+        toast.error(res.error || "Invalid verification code");
+      }
     } catch {
-      toast.error("Invalid verification code");
+      toast.error("Verification failed. Please try again.");
     } finally {
       setIsLoading(false);
     }
   };
+
+  const handleResend = async () => {
+    if (countdown > 0 || resending) return;
+    setResending(true);
+    try {
+      const res = await resend2FAOtp(email.trim().toLowerCase() || undefined);
+      if (res.success) {
+        setCountdown(60);
+        toast.success("A new verification code has been sent.");
+      } else {
+        toast.error(res.error || "Failed to resend verification code");
+      }
+    } catch {
+      toast.error("Failed to resend verification code");
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const formattedCountdown = `0:${countdown.toString().padStart(2, "0")}`;
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background">
@@ -73,12 +130,27 @@ export default function VerifyOTPPage() {
             <ShieldCheck className="h-8 w-8 text-brand-orange" />
           </div>
           <h1 className="mb-2 text-2xl font-bold text-foreground">Verify Identity</h1>
-          <p className="mb-10 text-sm font-medium text-txt-secondary">
+          <p className="mb-8 text-sm font-medium text-txt-secondary">
             We've sent a secure 6-digit code to your email. <br className="hidden sm:block" />
             Please enter it below to confirm access.
           </p>
 
-          <form onSubmit={handleSubmit} className="space-y-8">
+          <form onSubmit={handleSubmit} className="space-y-6">
+            {!initialEmail && (
+              <div className="relative text-left">
+                <Mail className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-txt-tertiary" />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Enter your email address"
+                  aria-label="Email address"
+                  required
+                  className="surface-input h-11 w-full pl-10 text-sm"
+                />
+              </div>
+            )}
+
             <div className="flex justify-between gap-2 sm:gap-4">
               {otp.map((digit, i) => (
                 <input
@@ -87,7 +159,8 @@ export default function VerifyOTPPage() {
                     inputRefs.current[i] = el;
                   }}
                   type="text"
-                  maxLength={1}
+                  inputMode="numeric"
+                  maxLength={6}
                   value={digit}
                   aria-label={`Digit ${i + 1}`}
                   onChange={(e) => handleChange(i, e.target.value)}
@@ -115,10 +188,16 @@ export default function VerifyOTPPage() {
 
               <button
                 type="button"
-                className="inline-flex items-center gap-2 text-xs font-bold text-txt-tertiary transition-colors hover:text-brand-orange"
+                onClick={handleResend}
+                disabled={countdown > 0 || resending}
+                className="inline-flex items-center gap-2 text-xs font-bold text-txt-tertiary transition-colors hover:text-brand-orange disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Resend code in 0:59
+                <RefreshCw className={`h-3.5 w-3.5 ${resending ? "animate-spin" : ""}`} />
+                {resending
+                  ? "Sending new code..."
+                  : countdown > 0
+                    ? `Resend code in ${formattedCountdown}`
+                    : "Resend verification code"}
               </button>
             </div>
           </form>
@@ -135,5 +214,19 @@ export default function VerifyOTPPage() {
         </motion.div>
       </div>
     </div>
+  );
+}
+
+export default function VerifyOTPPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-background">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-brand-orange border-t-transparent" />
+        </div>
+      }
+    >
+      <VerifyOTPContent />
+    </Suspense>
   );
 }

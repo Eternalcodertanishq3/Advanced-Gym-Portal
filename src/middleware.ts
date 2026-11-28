@@ -52,6 +52,33 @@ if (process.env.NODE_ENV !== "production") {
 
 const MAX_CACHE_SIZE = 1000;
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const NEGATIVE_CACHE_TTL_MS = 30 * 1000; // 30 seconds for confirmed missing tenants
+
+async function signTenantResolveRequest(
+  subdomain: string,
+  timestamp: string,
+): Promise<string | null> {
+  const secret =
+    process.env.INTERNAL_API_SECRET || process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+  if (!secret) return null;
+
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    enc.encode(`tenant-resolve:${subdomain}:${timestamp}`),
+  );
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 function getTenantSlug(host: string) {
   const cleanHost = host.replace(/:\d+$/, ""); // Remove port number
@@ -60,7 +87,7 @@ function getTenantSlug(host: string) {
   // Support slug.localhost and slug.domain.com
   if (parts.length > 2 || (parts.length === 2 && parts[1] === "localhost")) {
     const slug = parts[0].toLowerCase();
-    if (slug !== "www" && slug !== "app" && slug !== "admin-saas") {
+    if (slug !== "www" && slug !== "app" && slug !== "admin-saas" && /^[a-z0-9-]+$/.test(slug)) {
       return slug;
     }
   }
@@ -70,10 +97,15 @@ function getTenantSlug(host: string) {
 export default auth(async (req) => {
   const { nextUrl } = req;
 
-  // Bypass middleware for the internal tenant resolution API to prevent infinite loop
-  if (nextUrl.pathname.startsWith("/api/tenant/resolve")) {
-    return NextResponse.next();
-  }
+  // Strip client-supplied tenant & routing headers unconditionally to prevent header spoofing
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.delete("x-tenant-id");
+  requestHeaders.delete("x-tenant-subdomain");
+  requestHeaders.delete("x-tenant-name");
+  requestHeaders.delete("x-tenant-logo");
+  requestHeaders.delete("x-tenant-currency");
+  requestHeaders.delete("x-tenant-locale");
+  requestHeaders.delete("x-url");
 
   const host = req.headers.get("host") || "";
   const tenantSlug = getTenantSlug(host);
@@ -97,20 +129,32 @@ export default auth(async (req) => {
     } else {
       try {
         const origin = nextUrl.origin;
-        const res = await fetch(`${origin}/api/tenant/resolve?subdomain=${tenantSlug}`);
-        const resolved = res.ok ? await res.json() : null;
-        tenant = resolved;
-
-        // Evict oldest if cache gets too large
-        if (tenantCache.size >= MAX_CACHE_SIZE) {
-          const firstKey = tenantCache.keys().next().value;
-          if (firstKey) tenantCache.delete(firstKey);
+        const ts = String(now);
+        const sig = await signTenantResolveRequest(tenantSlug, ts);
+        const fetchHeaders: Record<string, string> = {};
+        if (sig) {
+          fetchHeaders["x-internal-resolve-ts"] = ts;
+          fetchHeaders["x-internal-resolve-sig"] = sig;
         }
+        const res = await fetch(
+          `${origin}/api/tenant/resolve?subdomain=${encodeURIComponent(tenantSlug)}`,
+          { headers: fetchHeaders },
+        );
 
-        tenantCache.set(tenantSlug, {
-          tenant: resolved,
-          expiresAt: now + CACHE_TTL_MS,
-        });
+        if (res.ok) {
+          const resolved = await res.json();
+          tenant = resolved;
+
+          if (tenantCache.size >= MAX_CACHE_SIZE) {
+            const firstKey = tenantCache.keys().next().value;
+            if (firstKey) tenantCache.delete(firstKey);
+          }
+
+          tenantCache.set(tenantSlug, {
+            tenant: resolved,
+            expiresAt: now + (resolved ? CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS),
+          });
+        }
       } catch (err) {
         console.error("Tenant lookup error in middleware:", err);
       }
@@ -120,7 +164,11 @@ export default auth(async (req) => {
   // Redirect if subdomain is invalid/does not exist in database
   if (tenantSlug && !tenant) {
     const landingUrl = new URL("/", nextUrl.href);
-    landingUrl.host = host.split(".").slice(-2).join("."); // Strip subdomain
+    const [hostname, port] = host.split(":");
+    const parts = hostname.split(".");
+    const rootHostname =
+      parts.length === 2 && parts[1] === "localhost" ? "localhost" : parts.slice(-2).join(".");
+    landingUrl.host = port ? `${rootHostname}:${port}` : rootHostname;
     return NextResponse.redirect(landingUrl);
   }
 
@@ -158,7 +206,9 @@ export default auth(async (req) => {
       if (role === "SUPER_ADMIN") {
         return NextResponse.redirect(new URL(ROUTES.SUPER_ADMIN, nextUrl));
       }
-      if (role === "ADMIN") return NextResponse.redirect(new URL(ROUTES.ADMIN, nextUrl));
+      if (role === "ADMIN" || role === "MANAGER") {
+        return NextResponse.redirect(new URL(ROUTES.ADMIN, nextUrl));
+      }
       if (role === "RECEPTIONIST") {
         return NextResponse.redirect(new URL(ROUTES.RECEPTIONIST, nextUrl));
       }
@@ -167,7 +217,7 @@ export default auth(async (req) => {
       if (role === "WORKER") return NextResponse.redirect(new URL(ROUTES.WORKER, nextUrl));
       return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
     }
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   if (!isLoggedIn && !isPublicRoute) {
@@ -180,13 +230,19 @@ export default auth(async (req) => {
     if (path.startsWith("/super-admin") && role !== "SUPER_ADMIN") {
       return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
     }
-    if (path.startsWith("/admin") && role !== "ADMIN" && role !== "SUPER_ADMIN") {
+    if (
+      path.startsWith("/admin") &&
+      role !== "ADMIN" &&
+      role !== "MANAGER" &&
+      role !== "SUPER_ADMIN"
+    ) {
       return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
     }
     if (
       path.startsWith("/receptionist") &&
       role !== "RECEPTIONIST" &&
       role !== "ADMIN" &&
+      role !== "MANAGER" &&
       role !== "SUPER_ADMIN"
     ) {
       return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
@@ -210,10 +266,18 @@ export default auth(async (req) => {
     ) {
       return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
     }
+    if (
+      path.startsWith("/kiosk") &&
+      role !== "RECEPTIONIST" &&
+      role !== "ADMIN" &&
+      role !== "MANAGER" &&
+      role !== "SUPER_ADMIN"
+    ) {
+      return NextResponse.redirect(new URL(ROUTES.DASHBOARD, nextUrl));
+    }
   }
 
-  // Inject tenant details and request url into headers
-  const requestHeaders = new Headers(req.headers);
+  // Inject verified tenant details and request url into stripped headers
   requestHeaders.set("x-url", nextUrl.pathname);
   if (tenant) {
     requestHeaders.set("x-tenant-id", tenant.id);

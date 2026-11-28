@@ -66,20 +66,20 @@ export default async function MyBookingsPage() {
                 <div className="flex items-start gap-5">
                   <div className="flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-2xl border border-border/50 bg-surface-elevated">
                     <span className="text-[10px] font-bold uppercase tracking-tighter text-txt-tertiary">
-                      {days[booking.schedule.dayOfWeek].substring(0, 3)}
+                      {days[booking.schedule?.dayOfWeek]?.substring(0, 3) || "DAY"}
                     </span>
                     <span className="font-display text-xl font-bold leading-none text-brand-orange">
-                      {booking.schedule.startTime.split(":")[0]}
+                      {booking.schedule?.startTime?.split(":")[0] || "--"}
                     </span>
                     <span className="text-[8px] font-bold uppercase text-txt-tertiary">
-                      {Number(booking.schedule.startTime.split(":")[0]) >= 12 ? "PM" : "AM"}
+                      {Number(booking.schedule?.startTime?.split(":")[0] || 0) >= 12 ? "PM" : "AM"}
                     </span>
                   </div>
 
                   <div>
                     <div className="mb-1 flex items-center gap-2">
                       <h3 className="text-lg font-bold text-foreground transition-colors group-hover:text-brand-orange">
-                        {booking.schedule.class.name}
+                        {booking.schedule?.class?.name || "Gym Class"}
                       </h3>
                       <span
                         className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -96,18 +96,20 @@ export default async function MyBookingsPage() {
                       <div className="flex items-center gap-2 text-xs text-txt-secondary">
                         <Clock className="h-3.5 w-3.5 text-txt-tertiary" />
                         <span className="font-medium">
-                          {booking.schedule.startTime} ({booking.schedule.class.duration} min)
+                          {booking.schedule?.startTime || "TBA"} (
+                          {booking.schedule?.class?.duration || 45} min)
                         </span>
                       </div>
                       <div className="flex items-center gap-2 text-xs text-txt-secondary">
                         <MapPin className="h-3.5 w-3.5 text-txt-tertiary" />
-                        <span className="font-medium">{booking.schedule.room || "Studio A"}</span>
+                        <span className="font-medium">{booking.schedule?.room || "Studio A"}</span>
                       </div>
                       <div className="flex items-center gap-2 text-xs text-txt-secondary">
                         <User className="h-3.5 w-3.5 text-txt-tertiary" />
                         <span className="font-medium">
-                          {booking.schedule.class.trainer.user.firstName}{" "}
-                          {booking.schedule.class.trainer.user.lastName}
+                          {booking.schedule?.class?.trainer?.user
+                            ? `${booking.schedule.class.trainer.user.firstName} ${booking.schedule.class.trainer.user.lastName}`
+                            : "TBA"}
                         </span>
                       </div>
                     </div>

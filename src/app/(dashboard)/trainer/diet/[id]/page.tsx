@@ -19,7 +19,7 @@ export default async function DietPlanDetailPage({ params }: PageProps) {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
   const { id } = await params;
@@ -31,7 +31,13 @@ export default async function DietPlanDetailPage({ params }: PageProps) {
     },
   });
 
-  if (!plan) {
+  if (
+    !plan ||
+    (session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      plan.tenantId &&
+      plan.tenantId !== session.user.tenantId)
+  ) {
     notFound();
   }
 

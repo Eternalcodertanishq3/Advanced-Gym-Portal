@@ -1,8 +1,8 @@
 "use client";
 
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, Suspense } from "react";
-import { usePostHog } from "posthog-js/react";
+import { useContext, useEffect, Suspense } from "react";
+import { PostHogClientContext } from "@/components/analytics-provider";
 
 /**
  * ═══════════════════════════════════════════════════════════════
@@ -12,7 +12,7 @@ import { usePostHog } from "posthog-js/react";
 function PostHogPageViewInner() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const posthog = usePostHog();
+  const posthog = useContext(PostHogClientContext);
 
   useEffect(() => {
     if (pathname && posthog) {

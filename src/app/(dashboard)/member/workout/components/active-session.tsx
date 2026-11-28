@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import {
   X,
   ChevronRight,
@@ -49,6 +50,7 @@ interface Props {
 }
 
 export function ActiveSession({ plan, onClose }: Props) {
+  const router = useRouter();
   const [currentIdx, setCurrentIdx] = useState(0);
   const [sessionTime, setSessionTime] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
@@ -60,12 +62,20 @@ export function ActiveSession({ plan, onClose }: Props) {
   const [isResting, setIsResting] = useState(false);
   const restIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  const currentExercise = plan.exercises[currentIdx];
-  const progress = ((currentIdx + 1) / plan.exercises.length) * 100;
+  const exercises = plan.exercises ?? [];
+  const currentExercise = exercises[currentIdx];
+  const progress = exercises.length > 0 ? ((currentIdx + 1) / exercises.length) * 100 : 0;
 
   // Performance State
-  const [currentReps, setCurrentReps] = useState(currentExercise.reps);
-  const [currentWeight, setCurrentWeight] = useState(currentExercise.weight || 0);
+  const [currentReps, setCurrentReps] = useState(currentExercise?.reps ?? 0);
+  const [currentWeight, setCurrentWeight] = useState(currentExercise?.weight || 0);
+
+  // Cleanup rest interval on unmount
+  useEffect(() => {
+    return () => {
+      if (restIntervalRef.current) clearInterval(restIntervalRef.current);
+    };
+  }, []);
 
   // Session Timer
   useEffect(() => {
@@ -77,9 +87,25 @@ export function ActiveSession({ plan, onClose }: Props) {
 
   // Update inputs when exercise changes
   useEffect(() => {
-    setCurrentReps(currentExercise.reps);
+    if (!currentExercise) return;
+    setCurrentReps(currentExercise.reps ?? 0);
     setCurrentWeight(currentExercise.weight || 0);
   }, [currentIdx, currentExercise]);
+
+  if (!currentExercise) {
+    return (
+      <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-background p-6 text-center">
+        <Dumbbell className="mb-4 h-12 w-12 text-brand-orange/50" />
+        <h2 className="font-display text-2xl font-bold text-foreground">No Exercises in Plan</h2>
+        <p className="mt-2 max-w-md text-sm text-txt-secondary">
+          This workout plan does not have any exercises configured yet.
+        </p>
+        <Button onClick={onClose} className="mt-6">
+          Close Session
+        </Button>
+      </div>
+    );
+  }
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -88,7 +114,8 @@ export function ActiveSession({ plan, onClose }: Props) {
   };
 
   const handleStartRest = () => {
-    setRestTime(currentExercise.rest);
+    const restSeconds = currentExercise.rest > 0 ? currentExercise.rest : 60;
+    setRestTime(restSeconds);
     setIsResting(true);
     if (restIntervalRef.current) clearInterval(restIntervalRef.current);
     restIntervalRef.current = setInterval(() => {
@@ -117,7 +144,7 @@ export function ActiveSession({ plan, onClose }: Props) {
       return [...filtered, logEntry];
     });
 
-    if (currentIdx < plan.exercises.length - 1) {
+    if (currentIdx < exercises.length - 1) {
       setCurrentIdx((prev) => prev + 1);
       setIsResting(false);
       if (restIntervalRef.current) clearInterval(restIntervalRef.current);
@@ -126,34 +153,38 @@ export function ActiveSession({ plan, onClose }: Props) {
 
   const handleFinish = async () => {
     setLogging(true);
+    try {
+      const lastEntry = {
+        id: currentExercise.id,
+        completed: true,
+        actualReps: currentReps,
+        actualWeight: currentWeight,
+      };
 
-    const lastEntry = {
-      id: currentExercise.id,
-      completed: true,
-      actualReps: currentReps,
-      actualWeight: currentWeight,
-    };
+      const finalExercises = completedExercises.find((e) => e.id === currentExercise.id)
+        ? completedExercises
+        : [...completedExercises, lastEntry];
 
-    const finalExercises = completedExercises.find((e) => e.id === currentExercise.id)
-      ? completedExercises
-      : [...completedExercises, lastEntry];
+      const res = await logWorkoutSession({
+        workoutPlanId: plan.id,
+        duration: Math.floor(sessionTime / 60),
+        caloriesBurned: Math.floor(sessionTime / 10),
+        feeling: "GREAT",
+        completedExercises: finalExercises,
+      });
 
-    const res = await logWorkoutSession({
-      workoutPlanId: plan.id,
-      duration: Math.floor(sessionTime / 60),
-      caloriesBurned: Math.floor(sessionTime / 10),
-      feeling: "GREAT",
-      completedExercises: finalExercises,
-    });
-
-    if (res.success) {
-      toast.success("Workout masterpiece complete!");
-      onClose();
-      window.location.reload();
-    } else {
-      toast.error(res.error || "Failed to log workout");
+      if (res.success) {
+        toast.success("Workout masterpiece complete!");
+        onClose();
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to log workout");
+      }
+    } catch {
+      toast.error("Failed to log workout");
+    } finally {
+      setLogging(false);
     }
-    setLogging(false);
   };
 
   return (
@@ -330,7 +361,10 @@ export function ActiveSession({ plan, onClose }: Props) {
                       fill="transparent"
                       strokeDasharray="440"
                       initial={{ strokeDashoffset: 0 }}
-                      animate={{ strokeDashoffset: 440 - 440 * (restTime / currentExercise.rest) }}
+                      animate={{
+                        strokeDashoffset:
+                          440 - 440 * (restTime / Math.max(1, currentExercise.rest || 60)),
+                      }}
                       className="text-brand-orange"
                     />
                   </svg>

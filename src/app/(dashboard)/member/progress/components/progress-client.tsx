@@ -350,10 +350,9 @@ export function ProgressClient({ data }: Props) {
             className="grid grid-cols-1 gap-8 md:grid-cols-2"
           >
             {data.goals.map((goal, _idx) => {
-              const progress = Math.min(
-                (Number(goal.currentValue) / Number(goal.targetValue)) * 100,
-                100,
-              );
+              const target = Number(goal.targetValue);
+              const progress =
+                target > 0 ? Math.min((Number(goal.currentValue) / target) * 100, 100) : 0;
               return (
                 <div
                   key={goal.id}

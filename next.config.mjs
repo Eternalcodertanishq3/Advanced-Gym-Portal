@@ -5,10 +5,7 @@ const nextConfig = {
   // ═══════════════════════════════════════════════════════════════
 
   reactStrictMode: true,
-
-  experimental: {
-    instrumentationHook: true,
-  },
+  output: process.env.NEXT_OUTPUT_STANDALONE === "true" ? "standalone" : undefined,
 
   // Image optimization - removed wildcard remote patterns for security
   images: {
@@ -39,12 +36,37 @@ const nextConfig = {
       },
     ],
     formats: ["image/webp", "image/avif"],
-    deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
-    imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
+    deviceSizes: [640, 750, 828, 1080, 1200, 1920],
+    imageSizes: [16, 32, 48, 64, 96, 128, 256],
+    minimumCacheTTL: 3600,
   },
 
   // PWA / Manifest / Security Headers
   async headers() {
+    const posthogHost = process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com";
+    const connectSrc = [
+      "'self'",
+      "wss://*",
+      "https://*.pusher.com",
+      "https://*.sentry.io",
+      "https://*.ingest.sentry.io",
+      "https://*.ingest.us.sentry.io",
+      "https://api.razorpay.com",
+      "https://lumberjack.razorpay.com",
+      posthogHost,
+    ].join(" ");
+
+    const scriptSrc = [
+      "'self'",
+      "'unsafe-eval'",
+      "'unsafe-inline'",
+      "https://checkout.razorpay.com",
+    ].join(" ");
+
+    const frameSrc = ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com"].join(
+      " ",
+    );
+
     return [
       {
         source: "/manifest.json",
@@ -80,11 +102,11 @@ const nextConfig = {
           },
           {
             key: "Content-Security-Policy",
-            value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://images.unsplash.com https://res.cloudinary.com; connect-src 'self' wss://*; frame-src 'self'; media-src 'self'; report-uri /api/csp-report;",
+            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://images.unsplash.com https://res.cloudinary.com; connect-src ${connectSrc}; frame-src ${frameSrc}; media-src 'self'; object-src 'none'; base-uri 'self'; report-uri /api/csp-report;`,
           },
           {
             key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+            value: "camera=(self), microphone=(), geolocation=(), interest-cohort=()",
           },
           {
             key: "X-XSS-Protection",
@@ -94,8 +116,6 @@ const nextConfig = {
       },
     ];
   },
-
-  // Removed rewrites to proxy external services to eliminate rewrite SSRF/proxy risks
 
   // Redirects
   async redirects() {
@@ -110,7 +130,6 @@ const nextConfig = {
 
   // Webpack config for specific packages
   webpack: (config, { isServer }) => {
-    // Handle canvas for PDF generation
     if (!isServer) {
       config.resolve.fallback = {
         ...config.resolve.fallback,
@@ -123,11 +142,22 @@ const nextConfig = {
     return config;
   },
 
-  // Experimental features - limit body size to 5MB (from 10MB) for resource exhaustion protection
+  // Merged experimental features - body limit 5MB + tree-shaken barrel imports
   experimental: {
     serverActions: {
       bodySizeLimit: "5mb",
     },
+    optimizePackageImports: [
+      "lucide-react",
+      "recharts",
+      "date-fns",
+      "framer-motion",
+      "@radix-ui/react-dialog",
+      "@radix-ui/react-dropdown-menu",
+      "@radix-ui/react-select",
+      "@radix-ui/react-popover",
+      "@radix-ui/react-tabs",
+    ],
   },
 
   typedRoutes: true,

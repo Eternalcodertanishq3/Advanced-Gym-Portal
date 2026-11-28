@@ -1,19 +1,22 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
+import { verifyActiveSession } from "@/lib/action-utils";
 
 // ═══════════════════════════════════════════════════════════════
-// 🦅 EAGLE GYM — Socket Endpoint Placeholder
+// 🦅 EAGLE GYM — Socket Endpoint (Retired)
 // ═══════════════════════════════════════════════════════════════
 
 export async function GET() {
-  const session = await auth();
-  if (!session?.user) {
+  try {
+    await verifyActiveSession();
+  } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  return NextResponse.json({
-    status: "active",
-    message:
-      "Socket.io event loops should be bound to a custom Node.js server entry point (server.ts) or Next.js custom server configuration for web-sockets to persist correctly in production.",
-  });
+  return NextResponse.json(
+    {
+      status: "retired",
+      message: "Socket.io endpoint retired; realtime events use Pusher (/api/pusher/auth).",
+    },
+    { status: 410 },
+  );
 }

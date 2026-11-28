@@ -6,12 +6,12 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { AlertTriangle, Trash2, X } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { AlertTriangle, Trash2, Loader2 } from "lucide-react";
+import { motion } from "framer-motion";
+import { cn } from "@/lib/utils";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 EAGLE GYM — Universal Confirmation Modal
@@ -40,49 +40,50 @@ export function ConfirmModal({
   variant = "danger",
   isLoading = false,
 }: ConfirmModalProps) {
-  const getVariantStyles = () => {
-    switch (variant) {
-      case "danger":
-        return {
-          bg: "bg-red-500/10",
-          icon: "text-red-500",
-          button: "bg-red-500 hover:bg-red-600 text-white",
-          border: "border-red-500/20",
-        };
-      case "warning":
-        return {
-          bg: "bg-amber-500/10",
-          icon: "text-amber-500",
-          button: "bg-amber-500 hover:bg-amber-600 text-white",
-          border: "border-amber-500/20",
-        };
-      case "info":
-        return {
-          bg: "bg-brand-orange/10",
-          icon: "text-brand-orange",
-          button: "bg-brand-orange hover:bg-brand-orange/90 text-white",
-          border: "border-brand-orange/20",
-        };
-    }
-  };
-
-  const styles = getVariantStyles();
+  const styles = {
+    danger: {
+      bg: "bg-destructive/10",
+      icon: "text-destructive",
+      button: "bg-destructive hover:bg-destructive/90 text-destructive-foreground",
+      border: "border-destructive/20",
+    },
+    warning: {
+      bg: "bg-amber-500/10",
+      icon: "text-amber-500",
+      button: "bg-amber-600 hover:bg-amber-700 text-white",
+      border: "border-amber-500/20",
+    },
+    info: {
+      bg: "bg-brand-orange/10",
+      icon: "text-brand-orange",
+      button: "bg-brand-orange hover:bg-brand-orange-hover text-white",
+      border: "border-brand-orange/20",
+    },
+  }[variant];
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !isLoading) onClose();
+      }}
+    >
       <DialogContent className="overflow-hidden rounded-2xl border-border bg-card p-0 shadow-2xl sm:max-w-[420px]">
-        <div className="p-8">
+        <div className="p-6 sm:p-8">
           <div className="flex flex-col items-center space-y-6 text-center">
-            {/* Warning Icon */}
             <motion.div
-              initial={{ scale: 0.8, opacity: 0 }}
+              initial={{ scale: 0.85, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              className={`h-16 w-16 rounded-2xl ${styles.bg} border ${styles.border} flex items-center justify-center`}
+              className={cn(
+                "flex h-16 w-16 items-center justify-center rounded-2xl border",
+                styles.bg,
+                styles.border,
+              )}
             >
               {variant === "danger" ? (
-                <Trash2 className={`h-8 w-8 ${styles.icon}`} />
+                <Trash2 className={cn("h-8 w-8", styles.icon)} aria-hidden="true" />
               ) : (
-                <AlertTriangle className={`h-8 w-8 ${styles.icon}`} />
+                <AlertTriangle className={cn("h-8 w-8", styles.icon)} aria-hidden="true" />
               )}
             </motion.div>
 
@@ -97,31 +98,33 @@ export function ConfirmModal({
           </div>
 
           <DialogFooter className="mt-8 grid grid-cols-2 gap-3 sm:space-x-0">
-            <button
+            <Button
+              type="button"
+              variant="outline"
               onClick={onClose}
               disabled={isLoading}
-              className="h-11 rounded-xl border border-border bg-transparent px-4 text-xs font-bold uppercase tracking-widest text-foreground transition-all hover:bg-muted active:scale-95 disabled:opacity-50"
+              className="h-11 rounded-xl text-xs font-bold uppercase tracking-widest"
             >
               {cancelText}
-            </button>
-            <button
+            </Button>
+            <Button
+              type="button"
               onClick={onConfirm}
               disabled={isLoading}
-              className={`h-11 rounded-xl px-4 text-xs font-bold uppercase tracking-widest text-white shadow-sm transition-all active:scale-95 disabled:opacity-50 ${
-                variant === "danger"
-                  ? "bg-danger hover:bg-danger-dark"
-                  : "bg-brand-orange hover:bg-brand-orange-hover"
-              }`}
+              className={cn(
+                "h-11 rounded-xl text-xs font-bold uppercase tracking-widest shadow-sm",
+                styles.button,
+              )}
             >
               {isLoading ? (
-                <div className="flex items-center gap-2">
-                  <div className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   Loading...
-                </div>
+                </>
               ) : (
                 confirmText
               )}
-            </button>
+            </Button>
           </DialogFooter>
         </div>
       </DialogContent>

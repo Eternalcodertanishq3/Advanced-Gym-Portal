@@ -5,62 +5,99 @@ import { hasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
 import { serializeData } from "@/lib/utils";
+import { revalidatePath } from "next/cache";
+import { triggerRealtimeEvent } from "@/lib/pusher-server";
+
+const TRAINER_ACCESS_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "MANAGER", "TRAINER"]);
+
+async function verifyTrainerScope(
+  sessionUser: { id: string; role: string; tenantId?: string | null },
+  trainerId: string,
+) {
+  const trainer = await prisma.trainer.findUnique({
+    where: { id: trainerId },
+    include: { user: { select: { id: true, tenantId: true } } },
+  });
+  if (!trainer) return { ok: false as const, error: "Trainer not found" };
+
+  if (
+    sessionUser.role !== "SUPER_ADMIN" &&
+    sessionUser.tenantId &&
+    trainer.user.tenantId &&
+    trainer.user.tenantId !== sessionUser.tenantId
+  ) {
+    return { ok: false as const, error: "Forbidden: Cross-tenant access denied" };
+  }
+
+  if (sessionUser.role === "TRAINER" && trainer.userId !== sessionUser.id) {
+    return { ok: false as const, error: "Forbidden: Cannot access another trainer's data" };
+  }
+
+  return { ok: true as const, trainer };
+}
 
 export async function getTrainerDashboardStats(trainerId: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !TRAINER_ACCESS_ROLES.has(session.user.role)) {
     return { success: false, error: "Unauthorized" };
   }
   try {
+    const scope = await verifyTrainerScope(session.user, trainerId);
+    if (!scope.ok) return { success: false, error: scope.error };
+
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    const [myMembers, upcomingSessionsCount, completedSessions, activeClasses, sessionsRaw] =
-      await Promise.all([
-        prisma.member.count({ where: { trainerId, status: "ACTIVE" } }),
-        prisma.pTSession.count({
-          where: {
-            trainerId,
-            status: "SCHEDULED",
-            date: { gte: new Date() },
-          },
-        }),
-        prisma.pTSession.count({
-          where: {
-            trainerId,
-            status: "COMPLETED",
-            date: { gte: new Date(today.getFullYear(), today.getMonth(), 1) },
-          },
-        }),
-        prisma.gymClass.count({ where: { trainerId, isActive: true } }),
-        (prisma.pTSession as any).findMany({
-          where: { trainerId, date: { gte: today } },
-          take: 5,
-          orderBy: { date: "asc" },
-          include: {
-            member: { include: { user: true } },
-          },
-        }),
-      ]);
+    const [
+      myMembers,
+      upcomingSessionsCount,
+      completedSessions,
+      activeClasses,
+      sessionsRaw,
+      ratingAggregate,
+    ] = await Promise.all([
+      prisma.member.count({ where: { trainerId, status: "ACTIVE" } }),
+      prisma.pTSession.count({
+        where: {
+          trainerId,
+          status: "SCHEDULED",
+          date: { gte: new Date() },
+        },
+      }),
+      prisma.pTSession.count({
+        where: {
+          trainerId,
+          status: "COMPLETED",
+          date: { gte: new Date(today.getFullYear(), today.getMonth(), 1) },
+        },
+      }),
+      prisma.gymClass.count({ where: { trainerId, isActive: true } }),
+      prisma.pTSession.findMany({
+        where: { trainerId, date: { gte: today } },
+        take: 5,
+        orderBy: { date: "asc" },
+        include: {
+          member: { include: { user: true } },
+        },
+      }),
+      prisma.pTSession.aggregate({
+        where: {
+          trainerId,
+          status: "COMPLETED",
+          rating: { not: null },
+        },
+        _avg: { rating: true },
+        _count: { rating: true },
+      }),
+    ]);
 
-    const schedule = sessionsRaw.map((s: any) => ({
+    const schedule = sessionsRaw.map((s) => ({
       id: s.id,
       time: s.date.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
       client: `${s.member.user?.firstName || "Member"} ${s.member.user?.lastName || ""}`.trim(),
       type: "Personal Training",
       status: s.status.toLowerCase(),
     }));
-
-    // Calculate real average rating from completed sessions
-    const ratingAggregate = await prisma.pTSession.aggregate({
-      where: {
-        trainerId,
-        status: "COMPLETED",
-        rating: { not: null },
-      },
-      _avg: { rating: true },
-      _count: { rating: true },
-    });
 
     const rating = ratingAggregate._avg.rating ? Number(ratingAggregate._avg.rating.toFixed(1)) : 0;
 
@@ -86,15 +123,22 @@ export async function getTrainerDashboardStats(trainerId: string) {
 
 export async function getTrainers() {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:trainers")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
+    const where: any = {};
+    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
+      where.user = { tenantId: session.user.tenantId };
+    }
+
     const trainers = await prisma.trainer.findMany({
+      where,
       include: {
         user: true,
       },
       orderBy: { createdAt: "desc" },
+      take: 100,
     });
     return { success: true, data: serializeData(trainers) };
   } catch (error: unknown) {
@@ -104,11 +148,14 @@ export async function getTrainers() {
 
 export async function getTrainerMembers(trainerId: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !TRAINER_ACCESS_ROLES.has(session.user.role)) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const members = await (prisma.member as any).findMany({
+    const scope = await verifyTrainerScope(session.user, trainerId);
+    if (!scope.ok) return { success: false, error: scope.error };
+
+    const members = await prisma.member.findMany({
       where: { trainerId },
       include: {
         user: true,
@@ -127,6 +174,7 @@ export async function getTrainerMembers(trainerId: string) {
         },
       },
       orderBy: { joinDate: "desc" },
+      take: 100,
     });
 
     return { success: true, data: serializeData(members) };
@@ -136,37 +184,152 @@ export async function getTrainerMembers(trainerId: string) {
   }
 }
 
+/**
+ * Clones a template workout plan (with its exercises) and assigns the copy to a member.
+ */
 export async function assignWorkoutPlan(memberId: string, planId: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:workout")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    await prisma.workoutPlan.update({
-      where: { id: planId },
-      data: { memberId },
+    const [member, sourcePlan] = await Promise.all([
+      prisma.member.findUnique({
+        where: { id: memberId },
+        include: { user: { select: { id: true, tenantId: true } } },
+      }),
+      prisma.workoutPlan.findUnique({
+        where: { id: planId },
+        include: { exercises: true },
+      }),
+    ]);
+
+    if (!member) return { success: false, error: "Member not found" };
+    if (!sourcePlan) return { success: false, error: "Workout plan not found" };
+
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      ((member.user.tenantId && member.user.tenantId !== session.user.tenantId) ||
+        (sourcePlan.tenantId && sourcePlan.tenantId !== session.user.tenantId))
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant assignment denied" };
+    }
+
+    const assignedPlan = await prisma.workoutPlan.create({
+      data: {
+        name: sourcePlan.name,
+        description: sourcePlan.description,
+        difficulty: sourcePlan.difficulty,
+        estimatedDuration: sourcePlan.estimatedDuration,
+        targetMuscleGroups: sourcePlan.targetMuscleGroups,
+        isTemplate: false,
+        trainerId: sourcePlan.trainerId,
+        memberId: member.id,
+        tenantId: sourcePlan.tenantId ?? session.user.tenantId ?? null,
+        exercises: {
+          create: sourcePlan.exercises.map((ex) => ({
+            name: ex.name,
+            muscleGroup: ex.muscleGroup,
+            sets: ex.sets,
+            reps: ex.reps,
+            weight: ex.weight,
+            duration: ex.duration,
+            rest: ex.rest,
+            notes: ex.notes,
+            videoUrl: ex.videoUrl,
+            sortOrder: ex.sortOrder,
+          })),
+        },
+      },
     });
 
-    require("next/cache").revalidatePath("/trainer/my-members");
-    return { success: true };
+    await triggerRealtimeEvent(`private-user-${member.user.id}`, "notification", {
+      id: `workout-${assignedPlan.id}`,
+      title: "New Workout Plan Assigned",
+      body: `Your trainer assigned "${assignedPlan.name}" to your schedule.`,
+      type: "WORKOUT_ASSIGNED",
+      createdAt: new Date().toISOString(),
+    });
+
+    revalidatePath("/trainer/my-members");
+    revalidatePath("/member/workout");
+    return { success: true, data: serializeData(assignedPlan) };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
+/**
+ * Clones a template diet plan (with its meals) and assigns the copy to a member.
+ */
 export async function assignDietPlan(memberId: string, planId: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:diet")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    await prisma.dietPlan.update({
-      where: { id: planId },
-      data: { memberId },
+    const [member, sourcePlan] = await Promise.all([
+      prisma.member.findUnique({
+        where: { id: memberId },
+        include: { user: { select: { id: true, tenantId: true } } },
+      }),
+      prisma.dietPlan.findUnique({
+        where: { id: planId },
+        include: { meals: true },
+      }),
+    ]);
+
+    if (!member) return { success: false, error: "Member not found" };
+    if (!sourcePlan) return { success: false, error: "Diet plan not found" };
+
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      ((member.user.tenantId && member.user.tenantId !== session.user.tenantId) ||
+        (sourcePlan.tenantId && sourcePlan.tenantId !== session.user.tenantId))
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant assignment denied" };
+    }
+
+    const assignedPlan = await prisma.dietPlan.create({
+      data: {
+        name: sourcePlan.name,
+        description: sourcePlan.description,
+        type: sourcePlan.type,
+        totalCalories: sourcePlan.totalCalories,
+        isTemplate: false,
+        trainerId: sourcePlan.trainerId,
+        memberId: member.id,
+        tenantId: sourcePlan.tenantId ?? session.user.tenantId ?? null,
+        meals: {
+          create: sourcePlan.meals.map((m) => ({
+            name: m.name,
+            time: m.time,
+            items: m.items,
+            calories: m.calories,
+            protein: m.protein,
+            carbs: m.carbs,
+            fats: m.fats,
+            fiber: m.fiber,
+            notes: m.notes,
+            sortOrder: m.sortOrder,
+          })),
+        },
+      },
     });
 
-    require("next/cache").revalidatePath("/trainer/my-members");
-    return { success: true };
+    await triggerRealtimeEvent(`private-user-${member.user.id}`, "notification", {
+      id: `diet-${assignedPlan.id}`,
+      title: "New Diet Plan Assigned",
+      body: `Your trainer assigned "${assignedPlan.name}" to your nutrition plan.`,
+      type: "DIET_ASSIGNED",
+      createdAt: new Date().toISOString(),
+    });
+
+    revalidatePath("/trainer/my-members");
+    revalidatePath("/member/nutrition");
+    return { success: true, data: serializeData(assignedPlan) };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -174,11 +337,11 @@ export async function assignDietPlan(memberId: string, planId: string) {
 
 export async function getMemberProfileForTrainer(memberId: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !TRAINER_ACCESS_ROLES.has(session.user.role)) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const member = await (prisma.member as any).findUnique({
+    const member = await prisma.member.findUnique({
       where: { id: memberId },
       include: {
         user: true,
@@ -190,10 +353,12 @@ export async function getMemberProfileForTrainer(memberId: string) {
         workoutPlans: {
           orderBy: { createdAt: "desc" },
           include: { exercises: true },
+          take: 20,
         },
         dietPlans: {
           orderBy: { createdAt: "desc" },
           include: { meals: true },
+          take: 20,
         },
         progress: {
           orderBy: { createdAt: "desc" },
@@ -205,11 +370,31 @@ export async function getMemberProfileForTrainer(memberId: string) {
         },
         goals: {
           orderBy: { deadline: "asc" },
+          take: 20,
         },
       },
     });
 
     if (!member) return { success: false, error: "Member not found" };
+
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      member.user.tenantId &&
+      member.user.tenantId !== session.user.tenantId
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant access denied" };
+    }
+
+    if (session.user.role === "TRAINER") {
+      const trainer = await prisma.trainer.findUnique({
+        where: { userId: session.user.id },
+        select: { id: true },
+      });
+      if (!trainer || member.trainerId !== trainer.id) {
+        return { success: false, error: "Forbidden: Member is not assigned to you" };
+      }
+    }
 
     return { success: true, data: serializeData(member) };
   } catch (error: unknown) {
@@ -219,7 +404,7 @@ export async function getMemberProfileForTrainer(memberId: string) {
 }
 
 /**
- * Schedules a new PT session for a member.
+ * Schedules a new PT session for a member with time-slot overlap validation.
  */
 export async function schedulePTSession(data: {
   memberId: string;
@@ -230,25 +415,80 @@ export async function schedulePTSession(data: {
   notes?: string;
 }) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !TRAINER_ACCESS_ROLES.has(session.user.role)) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const session = await prisma.pTSession.create({
-      data: {
-        memberId: data.memberId,
-        trainerId: data.trainerId,
-        date: data.date,
-        startTime: data.startTime,
-        endTime: data.endTime,
-        notes: data.notes,
-        status: "SCHEDULED",
-      },
+    const scope = await verifyTrainerScope(session.user, data.trainerId);
+    if (!scope.ok) return { success: false, error: scope.error };
+
+    const member = await prisma.member.findUnique({
+      where: { id: data.memberId },
+      include: { user: { select: { id: true, tenantId: true } } },
+    });
+    if (!member) return { success: false, error: "Member not found" };
+
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      member.user.tenantId &&
+      member.user.tenantId !== session.user.tenantId
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant scheduling denied" };
+    }
+
+    if (data.startTime >= data.endTime) {
+      return { success: false, error: "End time must be after start time" };
+    }
+
+    const sessionDate = new Date(data.date);
+    const dayStart = new Date(
+      Date.UTC(sessionDate.getUTCFullYear(), sessionDate.getUTCMonth(), sessionDate.getUTCDate()),
+    );
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+
+    const ptSession = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM trainers WHERE id = ${data.trainerId} FOR UPDATE`;
+
+      const conflict = await tx.pTSession.findFirst({
+        where: {
+          trainerId: data.trainerId,
+          status: "SCHEDULED",
+          date: { gte: dayStart, lt: dayEnd },
+          startTime: { lt: data.endTime },
+          endTime: { gt: data.startTime },
+        },
+      });
+
+      if (conflict) {
+        throw new Error("Trainer already has a scheduled PT session overlapping this time slot.");
+      }
+
+      return tx.pTSession.create({
+        data: {
+          memberId: data.memberId,
+          trainerId: data.trainerId,
+          date: sessionDate,
+          startTime: data.startTime,
+          endTime: data.endTime,
+          notes: data.notes,
+          status: "SCHEDULED",
+          tenantId: session.user.tenantId || member.user.tenantId || null,
+        },
+      });
     });
 
-    require("next/cache").revalidatePath("/trainer/sessions");
-    require("next/cache").revalidatePath("/trainer");
-    return { success: true, data: serializeData(session) };
+    await triggerRealtimeEvent(`private-user-${member.user.id}`, "notification", {
+      id: `pt-${ptSession.id}`,
+      title: "Personal Training Session Scheduled",
+      body: `Session booked for ${sessionDate.toLocaleDateString()} at ${data.startTime}.`,
+      type: "CLASS_REMINDER",
+      createdAt: new Date().toISOString(),
+    });
+
+    revalidatePath("/trainer/sessions");
+    revalidatePath("/trainer");
+    return { success: true, data: serializeData(ptSession) };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -256,10 +496,13 @@ export async function schedulePTSession(data: {
 
 export async function getTrainerById(id: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:trainers")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
+    const scope = await verifyTrainerScope(session.user, id);
+    if (!scope.ok) return { success: false, error: scope.error };
+
     const trainer = await prisma.trainer.findUnique({
       where: { id },
       include: {
@@ -285,21 +528,51 @@ export async function getTrainerById(id: string) {
  */
 export async function updateSessionStatus(sessionId: string, status: string, feedback?: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !TRAINER_ACCESS_ROLES.has(session.user.role)) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const session = await prisma.pTSession.update({
+    const existing = await prisma.pTSession.findUnique({
+      where: { id: sessionId },
+      include: {
+        trainer: { select: { userId: true } },
+        member: { include: { user: { select: { id: true } } } },
+      },
+    });
+    if (!existing) return { success: false, error: "PT session not found" };
+
+    if (
+      session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      existing.tenantId &&
+      existing.tenantId !== session.user.tenantId
+    ) {
+      return { success: false, error: "Forbidden: Cross-tenant access denied" };
+    }
+
+    if (session.user.role === "TRAINER" && existing.trainer.userId !== session.user.id) {
+      return { success: false, error: "Forbidden: Not your PT session" };
+    }
+
+    const updated = await prisma.pTSession.update({
       where: { id: sessionId },
       data: {
-        status: status as any,
-        feedback: feedback,
+        status,
+        feedback,
       },
     });
 
-    require("next/cache").revalidatePath("/trainer/sessions");
-    require("next/cache").revalidatePath("/trainer");
-    return { success: true, data: serializeData(session) };
+    await triggerRealtimeEvent(`private-user-${existing.member.user.id}`, "notification", {
+      id: `pt-status-${updated.id}-${status}`,
+      title: `PT Session ${status}`,
+      body: feedback || `Your personal training session status is now ${status}.`,
+      type: "SYSTEM",
+      createdAt: new Date().toISOString(),
+    });
+
+    revalidatePath("/trainer/sessions");
+    revalidatePath("/trainer");
+    return { success: true, data: serializeData(updated) };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -310,7 +583,7 @@ export async function updateSessionStatus(sessionId: string, status: string, fee
  */
 export async function createTrainer(data: any) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:trainers")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
@@ -319,11 +592,10 @@ export async function createTrainer(data: any) {
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
     );
-    const tenantId = (session.user as any).tenantId;
+    const tenantId = session.user.tenantId;
     const { withTenantRLS } = await import("@/lib/rls");
 
-    const result = await withTenantRLS(tenantId, async (tx) => {
-      // 1. Create the base User
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       const user = await tx.user.create({
         data: {
           firstName: data.firstName,
@@ -334,17 +606,20 @@ export async function createTrainer(data: any) {
           role: "TRAINER",
           status: "ACTIVE",
           passwordResetRequired: true,
+          tenantId: tenantId || null,
+          branchId: session.user.branchId || null,
         },
       });
 
-      // 2. Create the Trainer profile
       const trainer = await tx.trainer.create({
         data: {
           userId: user.id,
           specialization: Array.isArray(data.specialization)
             ? data.specialization
-            : [data.specialization],
-          experience: Number(data.experience),
+            : data.specialization
+              ? [data.specialization]
+              : [],
+          experience: Number(data.experience || 0),
           salary: data.salary,
           isActive: true,
         },
@@ -353,7 +628,7 @@ export async function createTrainer(data: any) {
       return trainer;
     });
 
-    require("next/cache").revalidatePath("/admin/trainers");
+    revalidatePath("/admin/trainers");
     return { success: true, data: serializeData(result) };
   } catch (error: unknown) {
     console.error("Error creating trainer:", error);
@@ -373,21 +648,26 @@ export async function createTrainer(data: any) {
  */
 export async function updateTrainer(id: string, data: any) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:trainers")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:trainers")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const tenantId = (session.user as any).tenantId;
+    const scope = await verifyTrainerScope(session.user, id);
+    if (!scope.ok) return { success: false, error: scope.error };
+
+    const tenantId = session.user.tenantId;
     const { withTenantRLS } = await import("@/lib/rls");
 
-    const result = await withTenantRLS(tenantId, async (tx) => {
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       const trainer = await tx.trainer.update({
         where: { id },
         data: {
           specialization: Array.isArray(data.specialization)
             ? data.specialization
-            : [data.specialization],
-          experience: Number(data.experience),
+            : data.specialization
+              ? [data.specialization]
+              : [],
+          experience: Number(data.experience || 0),
           salary: data.salary,
           isActive: data.isActive,
           user: {
@@ -404,7 +684,7 @@ export async function updateTrainer(id: string, data: any) {
       return trainer;
     });
 
-    require("next/cache").revalidatePath("/admin/trainers");
+    revalidatePath("/admin/trainers");
     return { success: true, data: serializeData(result) };
   } catch (error: unknown) {
     console.error("Error updating trainer:", error);

@@ -15,17 +15,30 @@ export default async function TrainerSchedulePage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+  const trainer =
+    session.user.role === "TRAINER"
+      ? await prisma.trainer.findUnique({
+          where: { userId: session.user.id },
+          select: { id: true },
+        })
+      : null;
+
   // Fetch upcoming 1-on-1 PT sessions and studio classes
-  const ptSessions = await prisma.pTSession.findMany({
-    take: 20,
-    orderBy: { date: "asc" },
-    include: {
-      member: { include: { user: { select: { firstName: true, lastName: true } } } },
-    },
-  });
+  const ptSessions =
+    session.user.role === "TRAINER" && !trainer
+      ? []
+      : await prisma.pTSession.findMany({
+          where: { ...tenantFilter, ...(trainer ? { trainerId: trainer.id } : {}) },
+          take: 20,
+          orderBy: { date: "asc" },
+          include: {
+            member: { include: { user: { select: { firstName: true, lastName: true } } } },
+          },
+        });
 
   return (
     <div className="flex flex-col gap-6 p-6">
@@ -62,7 +75,7 @@ export default async function TrainerSchedulePage() {
                         <Clock className="h-3 w-3" /> {new Date(pt.date).toLocaleDateString()} at{" "}
                         {pt.startTime}
                       </span>
-                      <span>•</span>
+                      <span>â€¢</span>
                       <span>Topic: {pt.notes || "General PT"}</span>
                     </div>
                   </div>

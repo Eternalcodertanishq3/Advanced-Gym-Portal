@@ -3,48 +3,50 @@
 -- Enforces physical database-level tenant isolation across all tables
 -- ═══════════════════════════════════════════════════════════════
 
--- Function to safely enable RLS and create tenant isolation policy on a table
+-- Function to safely enable + force RLS and create tenant isolation policy on a table
 CREATE OR REPLACE FUNCTION enable_tenant_rls(table_name text) RETURNS void AS $$
 BEGIN
-  -- 1. Enable Row Level Security on the table
+  -- 1. Enable and FORCE Row Level Security on the table (applies even to table owners)
   EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', table_name);
+  EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', table_name);
 
   -- 2. Drop existing policy if present
   EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_policy ON %I;', table_name);
 
-  -- 3. Create tenant isolation policy using session variable 'app.current_tenant_id'
-  -- Allows access if tenant_id matches, or if app.current_tenant_id is 'SUPER_ADMIN_BYPASS'
+  -- 3. Create restrictive tenant isolation policy using session variable 'app.current_tenant_id'
+  -- Matches Prisma camelCase column "tenantId", or allows explicit 'SUPER_ADMIN_BYPASS'
   EXECUTE format('
     CREATE POLICY tenant_isolation_policy ON %I
     AS RESTRICTIVE
     USING (
-      tenant_id = NULLIF(current_setting(''app.current_tenant_id'', true), '''')
+      "tenantId" = NULLIF(current_setting(''app.current_tenant_id'', true), '''')
       OR current_setting(''app.current_tenant_id'', true) = ''SUPER_ADMIN_BYPASS''
     )
     WITH CHECK (
-      tenant_id = NULLIF(current_setting(''app.current_tenant_id'', true), '''')
+      "tenantId" = NULLIF(current_setting(''app.current_tenant_id'', true), '''')
       OR current_setting(''app.current_tenant_id'', true) = ''SUPER_ADMIN_BYPASS''
     );
   ', table_name);
 END;
 $$ LANGUAGE plpgsql;
 
--- Apply RLS across all tenant-scoped tables
+-- Apply RLS across all tenant-scoped tables (exact PostgreSQL @@map names)
 DO $$
 DECLARE
   tbl text;
   tenant_tables text[] := ARRAY[
     'branches',
     'users',
+    'members',
     'plans',
     'subscriptions',
     'payments',
-    'attendances',
+    'attendance',
     'gym_classes',
     'pt_sessions',
     'workout_plans',
     'diet_plans',
-    'equipments',
+    'equipment',
     'products',
     'sales',
     'tasks',
@@ -54,13 +56,14 @@ DECLARE
     'visitor_passes',
     'gym_settings',
     'backups',
-    'testimonials'
+    'testimonials',
+    'audit_logs'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tenant_tables LOOP
-    -- Only apply if table exists in the current schema
+    -- Only apply if table exists in the public schema
     IF EXISTS (
-      SELECT 1 FROM information_schema.tables 
+      SELECT 1 FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name = tbl
     ) THEN
       PERFORM enable_tenant_rls(tbl);

@@ -15,11 +15,14 @@ export default async function VisitorPassPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Fetch recent visitor passes with safe O(1) memory bound
   const passes = await prisma.visitorPass.findMany({
+    where: tenantFilter,
     take: 20,
     orderBy: { createdAt: "desc" },
   });

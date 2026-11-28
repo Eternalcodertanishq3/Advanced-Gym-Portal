@@ -16,11 +16,14 @@ export default async function WorkerCleaningPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Fetch cleaning tasks
   const tasks = await prisma.task.findMany({
+    where: tenantFilter,
     take: 20,
     orderBy: { createdAt: "desc" },
   });

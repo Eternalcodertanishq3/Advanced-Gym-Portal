@@ -1,130 +1,308 @@
-import { describe, it, expect } from "@jest/globals";
+import crypto from "crypto";
 
 // ═══════════════════════════════════════════════════════════════
-// 🦅 GymFlow SaaS — Unit Tests: Concurrency, Cron & Session Logic
+// 🦅 GymFlow SaaS — Real Unit Tests: Rate Limit, 2FA, Billing & Cron
 // ═══════════════════════════════════════════════════════════════
 
-describe("Architecture Resilience & Failure Mode Hardening", () => {
-  describe("1. POS Concurrency Guard Simulation", () => {
-    it("should prevent inventory overselling when concurrent requests exceed remaining stock", async () => {
-      let mockDbStock = 1;
-      const requestedQuantity = 1;
+const mockCookieSet = jest.fn();
+const mockCookieGet = jest.fn();
+const mockCookieDelete = jest.fn();
 
-      // Simulated atomic decrement with { stock: { gte: requestedQuantity } }
-      const processAtomicCheckout = (quantity: number) => {
-        if (mockDbStock >= quantity) {
-          mockDbStock -= quantity;
-          return { success: true, count: 1 };
-        }
-        return { success: false, count: 0 };
-      };
+const mockUserFindUnique = jest.fn();
+const mockUserUpdate = jest.fn();
+const mockUserUpdateMany = jest.fn();
+const mockMemberFindUnique = jest.fn();
+const mockPlanFindUnique = jest.fn();
+const mockPaymentFindUnique = jest.fn();
 
-      // Two concurrent counter checkout attempts for the last remaining unit
-      const res1 = processAtomicCheckout(requestedQuantity);
-      const res2 = processAtomicCheckout(requestedQuantity);
+const mockAuth = jest.fn();
+const mockWithTenantRLS = jest.fn();
+const mockRazorpayOrdersFetch = jest.fn();
+const mockProcessOverdueSuspensions = jest.fn();
 
-      expect(res1.success).toBe(true);
-      expect(res1.count).toBe(1);
+jest.mock("next/headers", () => ({
+  cookies: jest.fn(async () => ({
+    set: (...args: any[]) => mockCookieSet(...args),
+    get: (...args: any[]) => mockCookieGet(...args),
+    delete: (...args: any[]) => mockCookieDelete(...args),
+  })),
+  headers: jest.fn(async () => new Headers()),
+}));
 
-      // Second checkout must be rejected, preserving stock at 0 instead of -1
-      expect(res2.success).toBe(false);
-      expect(res2.count).toBe(0);
-      expect(mockDbStock).toBe(0);
+jest.mock("next/cache", () => ({
+  revalidatePath: jest.fn(),
+}));
+
+jest.mock("@/lib/prisma", () => {
+  const client = {
+    user: {
+      findUnique: (...args: any[]) => mockUserFindUnique(...args),
+      update: (...args: any[]) => mockUserUpdate(...args),
+      updateMany: (...args: any[]) => mockUserUpdateMany(...args),
+    },
+    member: {
+      findUnique: (...args: any[]) => mockMemberFindUnique(...args),
+    },
+    plan: {
+      findUnique: (...args: any[]) => mockPlanFindUnique(...args),
+    },
+    payment: {
+      findUnique: (...args: any[]) => mockPaymentFindUnique(...args),
+    },
+  };
+  return {
+    __esModule: true,
+    prisma: client,
+    default: client,
+    resolveTenantId: jest.fn(async () => undefined),
+  };
+});
+
+jest.mock("@/auth", () => ({
+  auth: (...args: any[]) => mockAuth(...args),
+}));
+
+jest.mock("@/lib/rls", () => ({
+  withTenantRLS: (...args: any[]) => mockWithTenantRLS(...args),
+}));
+
+jest.mock("@/lib/razorpay", () => ({
+  razorpay: {
+    orders: {
+      create: jest.fn(),
+      fetch: (...args: any[]) => mockRazorpayOrdersFetch(...args),
+    },
+  },
+}));
+
+jest.mock("@/lib/notification-service", () => ({
+  NotificationService: {
+    sendEmail: jest.fn(async () => ({ success: true })),
+  },
+}));
+
+jest.mock("@/lib/pusher-server", () => ({
+  triggerRealtimeEvent: jest.fn(async () => {}),
+}));
+
+jest.mock("@/lib/dunning-service", () => ({
+  DunningService: {
+    processOverdueSuspensions: (...args: any[]) => mockProcessOverdueSuspensions(...args),
+  },
+}));
+
+import { rateLimit } from "../../src/lib/rate-limit";
+import { verify2FAOtp } from "../../src/actions/auth/two-factor-actions";
+import { verifyHmacToken } from "../../src/lib/action-utils";
+import { verifyPaymentSignature } from "../../src/actions/member/billing-actions";
+import { GET as cronGET } from "../../src/app/api/cron/route";
+
+describe("Production Hardening — Real Module Unit Tests", () => {
+  const originalEnv = { ...process.env };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = {
+      ...originalEnv,
+      AUTH_SECRET: "test_auth_secret_32_bytes_minimum_value",
+      CRON_SECRET: "test_cron_secret_value",
+      RAZORPAY_KEY_ID: "rzp_test_key",
+      RAZORPAY_KEY_SECRET: "rzp_test_secret",
+    };
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+    jest.restoreAllMocks();
+  });
+
+  describe("1. Rate Limiter Fail-Closed & Redis Lua Behavior", () => {
+    it("fails closed when Redis fails and failClosed=true", async () => {
+      process.env.UPSTASH_REDIS_REST_URL = "https://mock-redis.upstash.io";
+      process.env.UPSTASH_REDIS_REST_TOKEN = "mock_token";
+
+      const fetchSpy = jest
+        .spyOn(global, "fetch")
+        .mockRejectedValue(new Error("Redis connection refused"));
+
+      const res = await rateLimit(`sensitive:${Date.now()}`, 5, 60, { failClosed: true });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(res.success).toBe(false);
+      expect(res.remaining).toBe(0);
     });
 
-    it("should reject negative or zero item quantities at validation boundary", () => {
-      const validateItem = (qty: number) => !qty || qty <= 0;
-      expect(validateItem(0)).toBe(true);
-      expect(validateItem(-5)).toBe(true);
-      expect(validateItem(2)).toBe(false);
+    it("falls back to local bounded limiter when Redis fails and failClosed is false", async () => {
+      process.env.UPSTASH_REDIS_REST_URL = "https://mock-redis.upstash.io";
+      process.env.UPSTASH_REDIS_REST_TOKEN = "mock_token";
+
+      jest.spyOn(global, "fetch").mockRejectedValue(new Error("Redis timeout"));
+
+      const res = await rateLimit(`noncritical:${Date.now()}`, 5, 60);
+      expect(res.success).toBe(true);
+      expect(res.remaining).toBe(4);
     });
   });
 
-  describe("2. Batched Expiration Cron Logic", () => {
-    it("should chunk large subscription arrays into bounded batches to avoid timeout", () => {
-      const mockSubscriptions = Array.from({ length: 730 }, (_, i) => ({
-        id: `sub_${i}`,
-        memberId: `member_${i}`,
-      }));
+  describe("2. 2FA OTP Verification & Attempt Lockout", () => {
+    it("rejects non-6-digit OTPs before querying DB", async () => {
+      const res = await verify2FAOtp("user@gym.test", "12ab");
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("6 digits");
+      expect(mockUserFindUnique).not.toHaveBeenCalled();
+    });
 
-      const BATCH_SIZE = 250;
-      const batches: any[][] = [];
+    it("invalidates OTP after 5th failed verification attempt", async () => {
+      const realHash = crypto.createHash("sha256").update("654321").digest("hex");
+      mockUserFindUnique.mockResolvedValue({
+        id: "u_2fa",
+        email: "user@gym.test",
+        twoFactorCode: `${realHash}:4`,
+        twoFactorExpires: new Date(Date.now() + 60_000),
+        deletedAt: null,
+      });
 
-      for (let i = 0; i < mockSubscriptions.length; i += BATCH_SIZE) {
-        batches.push(mockSubscriptions.slice(i, i + BATCH_SIZE));
-      }
+      const res = await verify2FAOtp("user@gym.test", "000000");
+      expect(res.success).toBe(false);
+      expect(mockUserUpdate).toHaveBeenCalledWith({
+        where: { id: "u_2fa" },
+        data: { twoFactorCode: null, twoFactorExpires: null },
+      });
+    });
 
-      expect(batches.length).toBe(3);
-      expect(batches[0].length).toBe(250);
-      expect(batches[1].length).toBe(250);
-      expect(batches[2].length).toBe(230);
+    it("issues a single-use server-signed proof token & DB nonce on valid OTP", async () => {
+      const otp = "654321";
+      const realHash = crypto.createHash("sha256").update(otp).digest("hex");
+      mockUserFindUnique.mockResolvedValue({
+        id: "u_2fa",
+        email: "user@gym.test",
+        twoFactorCode: `${realHash}:0`,
+        twoFactorExpires: new Date(Date.now() + 60_000),
+        deletedAt: null,
+      });
+
+      const res = await verify2FAOtp("user@gym.test", otp);
+      expect(res.success).toBe(true);
+      expect(res.verificationToken).toBeDefined();
+
+      const verified = verifyHmacToken<{ userId: string; email: string; nonce: string }>(
+        res.verificationToken,
+        "2fa-proof",
+      );
+      expect(verified).not.toBeNull();
+      expect(verified?.userId).toBe("u_2fa");
+      expect(mockCookieSet).toHaveBeenCalledWith(
+        "gf_2fa_proof",
+        res.verificationToken,
+        expect.objectContaining({ httpOnly: true }),
+      );
+      expect(mockCookieDelete).toHaveBeenCalledWith("gf_2fa_challenge");
     });
   });
 
-  describe("3. Webhook Idempotency Error Detection", () => {
-    it("should accurately classify Prisma P2002 duplicate key violations as idempotent duplicates", () => {
-      const prismaDuplicateError = {
-        code: "P2002",
-        message: "Unique constraint failed on the fields: (`eventId`)",
-      };
+  describe("3. Billing Signature Verification, Plan-Swap Guard & Rule 4 Renewal Lock", () => {
+    it("blocks early renewal when active subscription has > 30 days remaining (AGENTS.md Rule 4)", async () => {
+      mockAuth.mockResolvedValue({
+        user: { id: "u_mem", tenantId: "t1", branchId: "b1" },
+      });
+      mockMemberFindUnique.mockResolvedValue({
+        id: "m1",
+        user: { tenantId: "t1", branchId: "b1" },
+        subscription: {
+          status: "ACTIVE",
+          endDate: new Date(Date.now() + 45 * 24 * 60 * 60 * 1000),
+        },
+      });
 
-      const isDuplicate =
-        (prismaDuplicateError as any)?.code === "P2002" ||
-        (prismaDuplicateError instanceof Error &&
-          prismaDuplicateError.message.includes("Unique constraint failed"));
+      const res = await verifyPaymentSignature({
+        razorpay_order_id: "order_1",
+        razorpay_payment_id: "pay_1",
+        razorpay_signature: "any",
+        planId: "plan_gold",
+      });
 
-      expect(isDuplicate).toBe(true);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("Early renewal is locked");
     });
 
-    it("should not misclassify general runtime errors as duplicate events", () => {
-      const generalError = new Error("Network timeout while contacting gateway");
+    it("rejects plan-swap attack when Razorpay order notes.planId differs from client planId", async () => {
+      mockAuth.mockResolvedValue({
+        user: { id: "u_mem", tenantId: "t1", branchId: "b1" },
+      });
+      mockMemberFindUnique.mockResolvedValue({
+        id: "m1",
+        user: { tenantId: "t1", branchId: "b1" },
+        subscription: null,
+      });
 
-      const isDuplicate =
-        (generalError as any)?.code === "P2002" ||
-        (generalError instanceof Error &&
-          generalError.message.includes("Unique constraint failed"));
+      const orderId = "order_cheap";
+      const paymentId = "pay_123";
+      const sig = crypto
+        .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET!)
+        .update(`${orderId}|${paymentId}`)
+        .digest("hex");
 
-      expect(isDuplicate).toBe(false);
+      mockRazorpayOrdersFetch.mockResolvedValue({
+        id: orderId,
+        amount: 50000,
+        notes: { memberId: "m1", planId: "plan_basic" },
+      });
+
+      const res = await verifyPaymentSignature({
+        razorpay_order_id: orderId,
+        razorpay_payment_id: paymentId,
+        razorpay_signature: sig,
+        planId: "plan_vip_expensive",
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("Plan mismatch");
     });
   });
 
-  describe("4. Stale Privilege & Tenant Revocation Guard", () => {
-    it("should reject users with inactive account status", () => {
-      const user = { id: "u_1", status: "SUSPENDED", role: "RECEPTIONIST" };
-      const isAllowed = user.status === "ACTIVE";
-      expect(isAllowed).toBe(false);
+  describe("4. Scheduled Cron Route (/api/cron)", () => {
+    it("rejects unauthorized cron requests with 401", async () => {
+      const req = new Request("http://localhost:3000/api/cron", {
+        headers: { authorization: "Bearer wrong_secret" },
+      });
+      const res = await cronGET(req);
+      expect(res.status).toBe(401);
     });
 
-    it("should block non-superadmins when tenant SaaS subscription is suspended", () => {
-      const user = {
-        id: "u_2",
-        status: "ACTIVE",
-        role: "ADMIN",
-        tenant: { isActive: true, saasStatus: "SUSPENDED" },
+    it("runs expiration inside SUPER_ADMIN_BYPASS RLS and triggers dunning suspensions", async () => {
+      const mockTx = {
+        subscription: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: "sub_1", memberId: "mem_1" },
+            { id: "sub_2", memberId: "mem_2" },
+          ]),
+          updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+        },
+        member: {
+          updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+        },
+        tenant: {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
       };
 
-      const isTenantBlocked =
-        user.role !== "SUPER_ADMIN" &&
-        user.tenant &&
-        (!user.tenant.isActive || user.tenant.saasStatus === "SUSPENDED");
+      mockWithTenantRLS.mockImplementation(async (_tenantId: string, cb: (tx: any) => Promise<any>) => {
+        return cb(mockTx);
+      });
+      mockProcessOverdueSuspensions.mockResolvedValue({ suspendedCount: 3 });
 
-      expect(isTenantBlocked).toBe(true);
-    });
+      const req = new Request("http://localhost:3000/api/cron", {
+        headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
+      });
+      const res = await cronGET(req);
+      const body = await res.json();
 
-    it("should allow Super Admin bypass even during tenant holds", () => {
-      const superAdminUser = {
-        id: "u_super",
-        status: "ACTIVE",
-        role: "SUPER_ADMIN",
-        tenant: { isActive: false, saasStatus: "SUSPENDED" },
-      };
-
-      const isBlocked =
-        superAdminUser.role !== "SUPER_ADMIN" &&
-        superAdminUser.tenant &&
-        (!superAdminUser.tenant.isActive || superAdminUser.tenant.saasStatus === "SUSPENDED");
-
-      expect(isBlocked).toBe(false);
+      expect(res.status).toBe(200);
+      expect(mockWithTenantRLS).toHaveBeenCalledWith("SUPER_ADMIN_BYPASS", expect.any(Function));
+      expect(mockProcessOverdueSuspensions).toHaveBeenCalledTimes(1);
+      expect(body.data.expiredSubscriptionsCount).toBe(2);
+      expect(body.data.expiredMembersCount).toBe(2);
+      expect(body.data.expiredTenantsCount).toBe(1);
+      expect(body.data.suspendedDunningCount).toBe(3);
     });
   });
 });

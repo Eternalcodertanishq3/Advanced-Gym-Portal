@@ -14,7 +14,9 @@ interface CartItem {
 }
 
 interface CartState {
+  scopeKey: string | null;
   items: CartItem[];
+  syncScope: (scopeKey: string | null) => void;
   addItem: (item: CartItem) => void;
   removeItem: (productId: string) => void;
   updateQuantity: (productId: string, quantity: number) => void;
@@ -28,19 +30,27 @@ interface CartState {
 export const useCartStore = create<CartState>()(
   persist(
     (set, get) => ({
+      scopeKey: null,
       items: [],
+
+      syncScope: (scopeKey) =>
+        set((state) => {
+          if (state.scopeKey === scopeKey) return state;
+          return { scopeKey, items: [] };
+        }),
 
       addItem: (item) =>
         set((state) => {
+          const qty = Math.max(1, Math.floor(item.quantity));
           const existing = state.items.find((i) => i.productId === item.productId);
           if (existing) {
             return {
               items: state.items.map((i) =>
-                i.productId === item.productId ? { ...i, quantity: i.quantity + item.quantity } : i,
+                i.productId === item.productId ? { ...i, quantity: i.quantity + qty } : i,
               ),
             };
           }
-          return { items: [...state.items, item] };
+          return { items: [...state.items, { ...item, quantity: qty }] };
         }),
 
       removeItem: (productId) =>
@@ -53,12 +63,16 @@ export const useCartStore = create<CartState>()(
           items:
             quantity <= 0
               ? state.items.filter((i) => i.productId !== productId)
-              : state.items.map((i) => (i.productId === productId ? { ...i, quantity } : i)),
+              : state.items.map((i) =>
+                  i.productId === productId ? { ...i, quantity: Math.floor(quantity) } : i,
+                ),
         })),
 
       updateDiscount: (productId, discount) =>
         set((state) => ({
-          items: state.items.map((i) => (i.productId === productId ? { ...i, discount } : i)),
+          items: state.items.map((i) =>
+            i.productId === productId ? { ...i, discount: Math.max(0, discount) } : i,
+          ),
         })),
 
       clearCart: () => set({ items: [] }),
@@ -69,7 +83,7 @@ export const useCartStore = create<CartState>()(
 
       getTotal: () => {
         return get().items.reduce(
-          (sum, item) => sum + (item.price * item.quantity - item.discount),
+          (sum, item) => sum + Math.max(0, item.price * item.quantity - item.discount),
           0,
         );
       },

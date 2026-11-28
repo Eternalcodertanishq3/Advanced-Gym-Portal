@@ -525,32 +525,36 @@ export default function MemberProfilePage() {
               <div className="surface-card p-6">
                 <h3 className="mb-6 text-lg font-bold text-foreground">Goals Track</h3>
                 <div className="space-y-6">
-                  {member.goals?.map((goal: any) => (
-                    <div key={goal.id} className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <p className="text-sm font-bold text-foreground">{goal.title}</p>
-                        <span className="text-[10px] font-bold text-txt-tertiary">
-                          {Math.round((Number(goal.currentValue) / Number(goal.targetValue)) * 100)}
-                          %
-                        </span>
+                  {member.goals?.map((goal: any) => {
+                    const target = Number(goal.targetValue);
+                    const pct =
+                      target > 0
+                        ? Math.min(Math.round((Number(goal.currentValue) / target) * 100), 100)
+                        : 0;
+                    return (
+                      <div key={goal.id} className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <p className="text-sm font-bold text-foreground">{goal.title}</p>
+                          <span className="text-[10px] font-bold text-txt-tertiary">{pct}%</span>
+                        </div>
+                        <div className="h-2 overflow-hidden rounded-full bg-surface-sunken">
+                          <motion.div
+                            initial={{ width: 0 }}
+                            animate={{
+                              width: `${pct}%`,
+                            }}
+                            className={cn(
+                              "h-full rounded-full transition-all duration-1000",
+                              goal.isAchieved ? "bg-success" : "bg-brand-orange",
+                            )}
+                          />
+                        </div>
+                        <p className="text-[10px] font-medium text-txt-tertiary">
+                          {goal.currentValue} / {goal.targetValue} {goal.unit}
+                        </p>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-surface-sunken">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{
-                            width: `${(Number(goal.currentValue) / Number(goal.targetValue)) * 100}%`,
-                          }}
-                          className={cn(
-                            "h-full rounded-full transition-all duration-1000",
-                            goal.isAchieved ? "bg-success" : "bg-brand-orange",
-                          )}
-                        />
-                      </div>
-                      <p className="text-[10px] font-medium text-txt-tertiary">
-                        {goal.currentValue} / {goal.targetValue} {goal.unit}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {(!member.goals || member.goals.length === 0) && (
                     <p className="py-6 text-center text-sm italic text-txt-tertiary">
                       No active goals

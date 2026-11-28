@@ -55,6 +55,8 @@ model Tenant {
   gymSettings   GymSetting[]
   backups       Backup[]
   testimonials  Testimonial[]
+  members       Member[]
+  auditLogs     AuditLog[]
 
   @@map("tenants")
 }
@@ -393,6 +395,9 @@ model User {
   @@index([role])
   @@index([status])
   @@index([tenantId])
+  @@index([tenantId, role, status])
+  @@index([tenantId, branchId, deletedAt])
+  @@index([tenantId, xp(sort: Desc)])
   @@map("users")
 }
 
@@ -485,6 +490,9 @@ model Member {
   status   MemberStatus @default(ACTIVE)
   deletedAt DateTime?
 
+  tenantId  String?
+  tenant    Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   // Relations
   subscription   Subscription?
   attendance     Attendance[]
@@ -509,6 +517,10 @@ model Member {
   @@index([status])
   @@index([trainerId])
   @@index([joinDate])
+  @@index([tenantId])
+  @@index([tenantId, status, deletedAt])
+  @@index([tenantId, joinDate])
+  @@index([trainerId, status])
   @@map("members")
 }
 
@@ -782,6 +794,10 @@ model Subscription {
   @@index([memberId])
   @@index([branchId])
   @@index([tenantId])
+  @@index([status, endDate])
+  @@index([tenantId, status, endDate])
+  @@index([tenantId, branchId, status])
+  @@index([status, updatedAt])
   @@map("subscriptions")
 }
 
@@ -790,9 +806,9 @@ model Subscription {
 // ═══════════════════════════════════════════════════════════════
 
 model Payment {
-  id       String @id @default(cuid())
-  memberId String
-  member   Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  id       String  @id @default(cuid())
+  memberId String?
+  member   Member? @relation(fields: [memberId], references: [id], onDelete: Cascade)
 
   branchId String?
   branch   Branch? @relation(fields: [branchId], references: [id])
@@ -805,7 +821,7 @@ model Payment {
   type          PaymentType   @default(SUBSCRIPTION)
   status        PaymentStatus @default(PENDING)
   receiptNo     String        @unique
-  transactionId String?
+  transactionId String?       @unique
   description   String?
 
   subscriptionId String?
@@ -823,8 +839,10 @@ model Payment {
   @@index([status])
   @@index([createdAt])
   @@index([receiptNo])
-  @@index([transactionId])
   @@index([tenantId])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, branchId, status, createdAt])
+  @@index([memberId, createdAt])
   @@map("payments")
 }
 
@@ -862,6 +880,10 @@ model Attendance {
   @@index([date])
   @@index([status])
   @@index([tenantId])
+  @@index([memberId, date, checkOut])
+  @@index([memberId, checkIn])
+  @@index([tenantId, branchId, date])
+  @@index([tenantId, date, checkOut])
   @@map("attendance")
 }
 
@@ -896,6 +918,7 @@ model GymClass {
   @@index([category])
   @@index([isActive])
   @@index([tenantId])
+  @@index([tenantId, branchId, isActive])
   @@map("gym_classes")
 }
 
@@ -916,6 +939,7 @@ model ClassSchedule {
 
   @@index([classId])
   @@index([dayOfWeek])
+  @@index([dayOfWeek, startTime])
   @@map("class_schedules")
 }
 
@@ -935,6 +959,8 @@ model ClassBooking {
   @@unique([scheduleId, memberId])
   @@index([memberId])
   @@index([status])
+  @@index([scheduleId, status])
+  @@index([memberId, status])
   @@map("class_bookings")
 }
 
@@ -1195,7 +1221,7 @@ model Equipment {
   name           String
   category       EquipmentCategory
   model          String?
-  serialNumber   String?           @unique
+  serialNumber   String?
   purchaseDate   DateTime?
   purchasePrice  Decimal?          @db.Decimal(10, 2)
   warrantyExpiry DateTime?
@@ -1215,10 +1241,12 @@ model Equipment {
   // Relations
   logs MaintenanceLog[]
 
+  @@unique([tenantId, serialNumber])
   @@index([category])
   @@index([status])
   @@index([location])
   @@index([tenantId])
+  @@index([tenantId, status])
   @@map("equipment")
 }
 
@@ -1256,7 +1284,7 @@ model Product {
   costPrice   Decimal?        @db.Decimal(10, 2)
   stock       Int             @default(0)
   minStock    Int             @default(5)
-  barcode     String?         @unique
+  barcode     String?
   image       String?
   gstRate     Decimal         @default(18) @db.Decimal(5, 2)
   isActive    Boolean         @default(true)
@@ -1270,10 +1298,12 @@ model Product {
   // Relations
   saleItems SaleItem[]
 
+  @@unique([tenantId, barcode])
   @@index([category])
   @@index([isActive])
   @@index([barcode])
   @@index([tenantId])
+  @@index([tenantId, isActive, name])
   @@map("products")
 }
 
@@ -1437,6 +1467,9 @@ model Notification {
   @@index([type])
   @@index([createdAt])
   @@index([tenantId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, isRead])
+  @@index([tenantId, createdAt(sort: Desc)])
   @@map("notifications")
 }
 
@@ -1536,10 +1569,16 @@ model AuditLog {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([userId])
   @@index([action])
   @@index([entityType])
   @@index([createdAt])
+  @@index([tenantId])
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
   @@map("audit_logs")
 }
 

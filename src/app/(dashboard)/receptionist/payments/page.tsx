@@ -17,11 +17,14 @@ export default async function ReceptionistPaymentsPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Safe O(1) space bound on desk transactions
   const payments = await prisma.payment.findMany({
+    where: tenantFilter,
     take: 30,
     orderBy: { createdAt: "desc" },
     include: {
@@ -71,14 +74,19 @@ export default async function ReceptionistPaymentsPage() {
                 <div key={p.id} className="flex items-center justify-between py-3">
                   <div>
                     <p className="text-sm font-semibold">
-                      {p.member.user.firstName} {p.member.user.lastName}
+                      {p.member?.user
+                        ? `${p.member.user.firstName} ${p.member.user.lastName}`
+                        : "Walk-In Guest"}
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Receipt: <span className="font-mono">{p.receiptNo}</span> • Method: {p.method}
+                      Receipt: <span className="font-mono">{p.receiptNo}</span> â€¢ Method:{" "}
+                      {p.method}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-sm font-bold">₹{Number(p.total).toLocaleString("en-IN")}</p>
+                    <p className="text-sm font-bold">
+                      â‚¹{Number(p.total).toLocaleString("en-IN")}
+                    </p>
                     <Badge
                       variant={p.status === "COMPLETED" ? "default" : "secondary"}
                       className="mt-0.5 text-xs"

@@ -9,6 +9,9 @@ declare module "next-auth" {
       firstName: string;
       lastName: string;
       status: UserStatus;
+      tenantId: string | null;
+      branchId: string | null;
+      passwordResetRequired?: boolean;
       impersonatorId?: string;
     } & DefaultSession["user"];
   }
@@ -17,6 +20,9 @@ declare module "next-auth" {
     firstName: string;
     lastName: string;
     status: UserStatus;
+    tenantId?: string | null;
+    branchId?: string | null;
+    passwordResetRequired?: boolean;
   }
 }
 
@@ -26,5 +32,8 @@ declare module "next-auth/jwt" {
     role: Role;
     firstName: string;
     lastName: string;
+    tenantId: string | null;
+    branchId: string | null;
+    passwordResetRequired?: boolean;
   }
 }

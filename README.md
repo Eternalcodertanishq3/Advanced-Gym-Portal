@@ -18,7 +18,7 @@
 [![Status](https://img.shields.io/badge/Status-ACTIVE_DEVELOPMENT-00C786?style=for-the-badge&logo=statuspage&logoColor=white)]()
 [![Engine](https://img.shields.io/badge/Engine-NEXT.JS_15-black?style=for-the-badge&logo=next.js&logoColor=white)]()
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x_STRICT-blue?style=for-the-badge&logo=typescript&logoColor=white)]()
-[![Tests](https://img.shields.io/badge/Tests-17%20%2F%2017%20PASSED-brightgreen?style=for-the-badge&logo=jest&logoColor=white)]()
+[![Tests](https://img.shields.io/badge/Tests-19%20%2F%2019%20PASSED-brightgreen?style=for-the-badge&logo=jest&logoColor=white)]()
 [![Codebase](https://img.shields.io/badge/Tracked_Files-504_CLEAN-orange?style=for-the-badge)]()
 
 </div>
@@ -85,11 +85,13 @@ sequenceDiagram
 ```
 
 ### 2.1 Database Session RLS (`withTenantRLS`)
-All mutating database transactions pass through the parameterized `withTenantRLS` helper ([`src/lib/rls.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/rls.ts)), which sets the PostgreSQL local session variable `app.current_tenant_id` within the transaction client:
+All mutating database transactions pass through the **fail-closed** `withTenantRLS` helper ([`src/lib/rls.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/lib/rls.ts)), which sets the PostgreSQL local session variable `app.current_tenant_id` within the transaction client:
 
 ```typescript
-await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${effectiveTenantId}, true)`;
+await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
 ```
+
+> **Fail-Closed Design**: `withTenantRLS` throws `TENANT_CONTEXT_MISSING` if `tenantId` is `undefined` or `null`. It never silently falls back to a bypass mode. `tenantId` is sourced from the authenticated JWT session.
 
 ### 2.2 Middleware Tenant Resolution
 [`src/middleware.ts`](file:///c:/Personal%20Projects/eagle-gym-portal/src/middleware.ts) resolves tenant identity from headers and cookies in Edge Runtime without importing TCP-dependent Prisma clients, adhering to the architecture constraints.
@@ -175,7 +177,7 @@ flowchart TD
 * **Rate Limiting**: [Upstash Redis](https://upstash.com/) REST API + $O(1)$ in-memory token bucket fallback
 * **UI & Styling**: [TailwindCSS](https://tailwindcss.com/) & [Radix UI](https://www.radix-ui.com/)
 * **Payments**: [Razorpay](https://razorpay.com/) Webhooks with HMAC signature verification
-* **Testing**: [Jest](https://jestjs.io/) (17 Unit & Integration Tests)
+* **Testing**: [Jest](https://jestjs.io/) (19 Unit & Integration Tests)
 
 ---
 
@@ -312,10 +314,13 @@ PASS tests/unit/platform-hardening.test.ts
 PASS tests/integration/rls-isolation.test.ts
   ✓ withTenantRLS parameterized session variable injection
   ✓ Multi-tenant cross-boundary isolation proof
+  ✓ REJECT undefined tenantId with TENANT_CONTEXT_MISSING (fail-closed)
+  ✓ REJECT null tenantId with TENANT_CONTEXT_MISSING (fail-closed)
+  ✓ Explicit SUPER_ADMIN_BYPASS cross-tenant access
   ✓ Bulk import batch ceiling memory bounds
 
 Test Suites: 3 passed, 3 total
-Tests:       17 passed, 17 total
+Tests:       19 passed, 19 total
 Snapshots:   0 total
 Time:        0.512 s
 ```

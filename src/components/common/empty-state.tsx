@@ -17,7 +17,7 @@ interface EmptyStateProps {
 }
 
 export function EmptyState({
-  icon = <Search className="h-12 w-12 text-obsidian-300" />,
+  icon = <Search className="h-12 w-12 text-muted-foreground" aria-hidden="true" />,
   title,
   description,
   action,
@@ -26,15 +26,16 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-2xl border border-dashed border-surface-sunken bg-surface-card px-4 py-12 text-center",
+        "flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card px-4 py-12 text-center",
         className,
       )}
     >
-      <div className="mb-4 rounded-full bg-surface-base p-4">{icon}</div>
-      <h3 className="mb-1 text-lg font-semibold text-obsidian-950">{title}</h3>
-      {description && <p className="mb-6 max-w-xs text-sm text-obsidian-500">{description}</p>}
+      <div className="mb-4 rounded-full bg-muted p-4">{icon}</div>
+      <h3 className="mb-1 text-lg font-semibold text-foreground">{title}</h3>
+      {description && <p className="mb-6 max-w-xs text-sm text-muted-foreground">{description}</p>}
       {action && (
         <Button
+          type="button"
           onClick={action.onClick}
           className="bg-brand-navy text-white hover:bg-brand-navy/90"
         >

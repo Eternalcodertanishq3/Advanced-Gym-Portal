@@ -4,38 +4,58 @@ import { prisma } from "@/lib/prisma";
 import bcryptjs from "bcryptjs";
 import { z } from "zod";
 import { SECURITY } from "@/lib/constants";
+import { NameSchema, PasswordSchema } from "@/lib/validators";
+import { rateLimit } from "@/lib/rate-limit";
 
 const RegisterSchema = z.object({
-  firstName: z.string().min(2, "First name must be at least 2 characters").max(50),
-  lastName: z.string().min(2, "Last name must be at least 2 characters").max(50),
+  firstName: NameSchema,
+  lastName: NameSchema,
   email: z.string().email("Invalid email address"),
-  phone: z.string().min(10, "Phone number must be at least 10 digits").max(15),
-  password: z
-    .string()
-    .min(8, "Password must be at least 8 characters")
-    .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
-    .regex(/[a-z]/, "Password must contain at least one lowercase letter")
-    .regex(/[0-9]/, "Password must contain at least one number")
-    .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character"),
+  phone: z.string().trim().min(10, "Phone number must be at least 10 digits").max(15),
+  password: PasswordSchema,
 });
 
 export async function registerUser(rawValues: z.infer<typeof RegisterSchema>) {
   try {
     // 1. Validate inputs
     const data = RegisterSchema.parse(rawValues);
+    const normalizedEmail = data.email.trim().toLowerCase();
+    const normalizedPhone = data.phone.trim();
+
+    const rl = await rateLimit(`register:${normalizedEmail}`, 5, 300);
+    if (!rl.success) {
+      return { success: false, error: "Too many registration attempts. Please try again later." };
+    }
+
+    const { headers } = await import("next/headers");
+    const headersList = await headers();
+    const tenantSubdomain = headersList.get("x-tenant-subdomain");
+
+    // Resolve tenant cleanly from middleware-verified subdomain (never trust raw x-tenant-id)
+    let resolvedTenantId: string | undefined;
+    if (tenantSubdomain) {
+      const tenant = await prisma.tenant.findUnique({
+        where: { subdomain: tenantSubdomain },
+        select: { id: true, isActive: true, saasStatus: true },
+      });
+      if (!tenant || !tenant.isActive || tenant.saasStatus !== "ACTIVE") {
+        return { success: false, error: "Invalid or inactive gym portal." };
+      }
+      resolvedTenantId = tenant.id;
+    }
 
     // 2. Check if user already exists
     const existingUser = await prisma.user.findFirst({
       where: {
-        OR: [{ email: data.email }, { phone: data.phone }],
+        OR: [{ email: normalizedEmail }, { phone: normalizedPhone }],
       },
     });
 
     if (existingUser) {
-      if (existingUser.email === data.email) {
-        return { success: false, error: "A user with this email already exists." };
-      }
-      return { success: false, error: "A user with this phone number already exists." };
+      return {
+        success: false,
+        error: "An account with these credentials already exists.",
+      };
     }
 
     // 3. Hash password
@@ -45,20 +65,22 @@ export async function registerUser(rawValues: z.infer<typeof RegisterSchema>) {
     const user = await prisma.$transaction(async (tx) => {
       const newUser = await tx.user.create({
         data: {
+          tenantId: resolvedTenantId,
           firstName: data.firstName,
           lastName: data.lastName,
-          email: data.email,
-          phone: data.phone,
+          email: normalizedEmail,
+          phone: normalizedPhone,
           password: hashedPassword,
           role: "MEMBER",
-          status: "ACTIVE", // Start as active member, pending plan payment
+          status: "ACTIVE",
         },
       });
 
       await tx.member.create({
         data: {
           userId: newUser.id,
-          status: "PENDING", // Subscription is pending
+          tenantId: resolvedTenantId,
+          status: "PENDING",
         },
       });
 
@@ -81,9 +103,7 @@ export async function registerUser(rawValues: z.infer<typeof RegisterSchema>) {
     }
     return {
       success: false,
-      error:
-        (error instanceof Error ? error.message : String(error)) ||
-        "Failed to create user account.",
+      error: "Failed to create user account.",
     };
   }
 }

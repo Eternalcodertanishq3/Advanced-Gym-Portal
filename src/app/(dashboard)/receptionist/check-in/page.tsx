@@ -18,11 +18,14 @@ export default async function ReceptionistCheckInPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Fetch recent check-ins for the reception live feed
   const recentAttendances = await prisma.attendance.findMany({
+    where: tenantFilter,
     take: 10,
     orderBy: { checkIn: "desc" },
     include: {

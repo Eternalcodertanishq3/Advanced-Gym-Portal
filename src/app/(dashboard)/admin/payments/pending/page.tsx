@@ -12,12 +12,14 @@ export const dynamic = "force-dynamic";
 export default async function AdminPendingPaymentsPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Fetch pending / due payments
   const pendingPayments = await prisma.payment.findMany({
-    where: { status: "PENDING" },
+    where: { ...tenantFilter, status: "PENDING" },
     take: 30,
     orderBy: { createdAt: "desc" },
     include: {
@@ -68,13 +70,13 @@ export default async function AdminPendingPaymentsPage() {
                         : "Member Due"}
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Phone: {p.member?.user?.phone || "N/A"} • Receipt:{" "}
+                      Phone: {p.member?.user?.phone || "N/A"} â€¢ Receipt:{" "}
                       <span className="font-mono">{p.receiptNo}</span>
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-bold text-amber-600">
-                      ₹{Number(p.total).toLocaleString("en-IN")}
+                      â‚¹{Number(p.total).toLocaleString("en-IN")}
                     </p>
                     <Badge variant="secondary" className="text-[10px]">
                       PENDING

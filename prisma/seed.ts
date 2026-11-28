@@ -4,7 +4,18 @@ import bcryptjs from 'bcryptjs';
 const prisma = new PrismaClient();
 
 async function main() {
-  const password = await bcryptjs.hash('GymFlowSuper123!', 12);
+  const isProd = process.env.NODE_ENV === 'production';
+  const seedPassword = process.env.SEED_SUPER_ADMIN_PASSWORD;
+
+  if (isProd && (!seedPassword || process.env.ALLOW_PROD_SEED !== 'true')) {
+    throw new Error(
+      'Refusing to seed in production without ALLOW_PROD_SEED=true and SEED_SUPER_ADMIN_PASSWORD.',
+    );
+  }
+
+  const rawPassword = seedPassword || 'GymFlowSuper123!';
+  const adminEmail = (process.env.SEED_SUPER_ADMIN_EMAIL || 'admin@gymflow.io').trim().toLowerCase();
+  const password = await bcryptjs.hash(rawPassword, 12);
 
   // 1. Create SaaS Plans
   const plansData = [
@@ -69,16 +80,16 @@ async function main() {
   });
 
   // 3. Create Super Admin User linked to Demo Tenant
-  let adminPhone = '9876543210';
+  let adminPhone = process.env.SEED_SUPER_ADMIN_PHONE || '9876543210';
   const existingPhoneUser = await prisma.user.findUnique({
     where: { phone: adminPhone },
   });
-  if (existingPhoneUser && existingPhoneUser.email !== 'admin@gymflow.io') {
-    adminPhone = '9876543211'; // Use fallback phone number if the primary is already taken by another user
+  if (existingPhoneUser && existingPhoneUser.email !== adminEmail) {
+    adminPhone = '9876543211'; // Fallback if primary phone belongs to another user
   }
 
   const superAdmin = await prisma.user.upsert({
-    where: { email: 'admin@gymflow.io' },
+    where: { email: adminEmail },
     update: {
       phone: adminPhone,
       role: 'SUPER_ADMIN',
@@ -86,7 +97,7 @@ async function main() {
       tenantId: demoTenant.id,
     },
     create: {
-      email: 'admin@gymflow.io',
+      email: adminEmail,
       firstName: 'Super',
       lastName: 'Admin',
       phone: adminPhone,

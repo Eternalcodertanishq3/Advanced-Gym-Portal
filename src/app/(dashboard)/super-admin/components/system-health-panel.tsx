@@ -24,8 +24,19 @@ export default function SystemHealthPanel({ className }: { className?: string })
     }
     fetchHealth();
 
-    const interval = setInterval(fetchHealth, 30000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        fetchHealth();
+      }
+    }, 30000);
+    const handleVisibility = () => {
+      if (!document.hidden) fetchHealth();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, []);
 
   if (loading) {

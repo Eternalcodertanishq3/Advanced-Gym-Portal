@@ -12,11 +12,14 @@ export const dynamic = "force-dynamic";
 export default async function AdminEquipmentMaintenancePage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   // Safe O(1) space bounded query on equipment
   const equipment = await prisma.equipment.findMany({
+    where: tenantFilter,
     take: 30,
     orderBy: { updatedAt: "desc" },
   });
@@ -61,7 +64,7 @@ export default async function AdminEquipmentMaintenancePage() {
                   <div>
                     <p className="text-sm font-semibold">{eq.name}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Category: {eq.category} • Model: {eq.model || "Standard"}
+                      Category: {eq.category} â€¢ Model: {eq.model || "Standard"}
                     </p>
                   </div>
                   <Badge variant={eq.status === "WORKING" ? "default" : "destructive"}>

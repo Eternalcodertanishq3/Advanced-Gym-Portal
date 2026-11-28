@@ -19,12 +19,9 @@ export async function getSystemMetrics() {
     ]);
 
     const totalRecords = membersCount + paymentsCount + attendanceCount + auditLogsCount;
-    // 10KB per record + 2.45GB base
-    const dynamicSizeGB = (totalRecords * 10) / (1024 * 1024);
-    const baseSizeGB = 2.45;
-    const currentSize = Number((baseSizeGB + dynamicSizeGB).toFixed(2));
-    const allocatedSize = 15;
-    const usagePercentage = Math.round((currentSize / allocatedSize) * 100);
+    const currentSize = 0;
+    const allocatedSize = 0;
+    const usagePercentage = 0;
 
     return {
       success: true,
@@ -81,41 +78,18 @@ export async function getBackups() {
 /**
  * Triggers a new manual database snapshot.
  */
-export async function triggerBackup() {
+export async function triggerBackup(): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+}> {
   try {
-    const user = await ensureSuperAdmin();
-
-    // Simulate backup delay
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-
-    // Calculate random size between 1.0 and 1.5 GB for variety
-    const randomSize = (1 + Math.random() * 0.5).toFixed(2);
-    const fileName = `BK-${new Date().toISOString().split("T")[0]}-${Math.floor(
-      Math.random() * 1000,
-    )
-      .toString()
-      .padStart(3, "0")}`;
-
-    const backup = await prisma.backup.create({
-      data: {
-        fileName,
-        size: `${randomSize} GB`,
-        type: "FULL",
-        status: "SUCCESS",
-        createdBy: user.id,
-      },
-    });
-
-    await recordAudit({
-      userId: user.id,
-      action: "EXPORT",
-      entityType: "DATABASE",
-      entityId: backup.id,
-      newValue: backup,
-    });
-
-    revalidatePath("/super-admin/backups");
-    return { success: true, message: "Backup snapshot created successfully" };
+    await ensureSuperAdmin();
+    return {
+      success: false,
+      error:
+        "Database backup requires server-side pg_dump configuration. This feature is not yet connected to a real backup pipeline. Contact your infrastructure administrator.",
+    };
   } catch (error: unknown) {
     console.error("Backup trigger failed:", error);
     return { success: false, error: "Failed to initiate backup" };
@@ -151,38 +125,18 @@ export async function deleteBackup(id: string) {
  * Restores a specific database snapshot.
  * WARNING: This is a critical action.
  */
-export async function restoreBackup(id: string) {
+export async function restoreBackup(
+  _id: string,
+): Promise<{ success: boolean; message?: string; error?: string }> {
   try {
-    const user = await ensureSuperAdmin();
-
-    const backup = await prisma.backup.findUnique({
-      where: { id },
-    });
-
-    if (!backup) {
-      throw new Error("Backup archive not found");
-    }
-
-    // Simulate restoration delay
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-
-    await recordAudit({
-      userId: user.id,
-      action: "UPDATE",
-      entityType: "DATABASE_RESTORE",
-      entityId: id,
-      oldValue: "LIVE_SYSTEM",
-      newValue: backup.fileName,
-    });
-
-    revalidatePath("/super-admin");
-    return { success: true, message: `System successfully restored to ${backup.fileName}` };
-  } catch (error: unknown) {
-    console.error("Restore failed:", error);
+    await ensureSuperAdmin();
     return {
       success: false,
       error:
-        (error instanceof Error ? error.message : String(error)) || "Restoration process failed",
+        "Database restore requires server-side pg_restore configuration. This feature is not yet connected to a real restore pipeline. Contact your infrastructure administrator.",
     };
+  } catch (error: unknown) {
+    console.error("Restore failed:", error);
+    return { success: false, error: "Failed to restore backup" };
   }
 }

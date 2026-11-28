@@ -1,19 +1,26 @@
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { UserPlus, ArrowLeft } from "lucide-react";
 import Link from "next/link";
+import { CreateAdminForm } from "./components/create-admin-form";
 
 export const dynamic = "force-dynamic";
 
 export default async function SuperAdminCreateAdminPage() {
   const session = await auth();
   if (!session?.user || session.user.role !== "SUPER_ADMIN") {
-    redirect("/auth/login");
+    redirect("/login");
   }
+
+  const branches = await prisma.branch.findMany({
+    where: { status: "ACTIVE" },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+    take: 100,
+  });
 
   return (
     <div className="flex max-w-3xl flex-col gap-6 p-6">
@@ -41,35 +48,7 @@ export default async function SuperAdminCreateAdminPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <form className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="firstName">First Name</Label>
-                <Input id="firstName" placeholder="Admin First Name" required />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="lastName">Last Name</Label>
-                <Input id="lastName" placeholder="Admin Last Name" required />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="email">Email Address</Label>
-              <Input id="email" type="email" placeholder="admin@gymtenant.com" required />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="phone">Phone Number</Label>
-              <Input id="phone" type="tel" placeholder="+91 98765 43210" required />
-            </div>
-
-            <div className="pt-2">
-              <Button type="button" className="gap-2">
-                <UserPlus className="h-4 w-4" />
-                Send Dashboard Invitation
-              </Button>
-            </div>
-          </form>
+          <CreateAdminForm branches={branches} />
         </CardContent>
       </Card>
     </div>

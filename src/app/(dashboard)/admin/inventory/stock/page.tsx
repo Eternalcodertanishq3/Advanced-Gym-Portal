@@ -12,10 +12,13 @@ export const dynamic = "force-dynamic";
 export default async function AdminInventoryStockPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
   const products = await prisma.product.findMany({
+    where: tenantFilter,
     take: 50,
     orderBy: { stock: "asc" },
   });
@@ -62,7 +65,7 @@ export default async function AdminInventoryStockPage() {
                     <div>
                       <p className="text-sm font-semibold">{p.name}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        Category: {p.category} • Barcode: {p.barcode || "N/A"} • Price: ₹
+                        Category: {p.category} â€¢ Barcode: {p.barcode || "N/A"} â€¢ Price: â‚¹
                         {Number(p.price)}
                       </p>
                     </div>

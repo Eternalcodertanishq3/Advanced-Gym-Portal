@@ -104,7 +104,9 @@ export default function TrainerProfilePage() {
           </div>
           <h1 className="font-display text-2xl font-bold text-obsidian-950">{name}</h1>
           <p className="mb-4 font-medium text-obsidian-500">
-            {trainer.specialization.join(", ") || "General Fitness"}
+            {(Array.isArray(trainer.specialization)
+              ? trainer.specialization.join(", ")
+              : trainer.specialization) || "General Fitness"}
           </p>
           <Badge className="mb-6 border-green-200 bg-green-100 text-green-800">
             Active Trainer
@@ -122,7 +124,7 @@ export default function TrainerProfilePage() {
                 Rating
               </p>
               <div className="flex items-center justify-center text-lg font-bold text-obsidian-950">
-                <Star className="text-gold-500 mr-1 h-4 w-4" fill="currentColor" />
+                <Star className="mr-1 h-4 w-4 text-gold-500" fill="currentColor" />
                 {trainer.rating || "New"}
               </div>
             </div>

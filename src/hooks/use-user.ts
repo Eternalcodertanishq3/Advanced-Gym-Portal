@@ -1,21 +1,19 @@
 "use client";
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "./use-auth";
+import { getUserProfile } from "@/actions/auth/auth-actions";
 
 export function useUser() {
   const { user: authUser } = useAuth();
-  const queryClient = useQueryClient();
 
-  // In a real app, you might fetch more detailed profile data
   const profile = useQuery({
     queryKey: ["profile", authUser?.id],
     queryFn: async () => {
       if (!authUser?.id) return null;
-      // const res = await getProfile();
-      // if (!res.success) throw new Error(res.error);
-      // return res.data;
-      return authUser; // Placeholder until user-actions are ready
+      const res = await getUserProfile(authUser.id);
+      if (!res.success) return authUser;
+      return res.data ?? authUser;
     },
     enabled: !!authUser?.id,
   });

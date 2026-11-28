@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Settings2,
   Building,
@@ -30,9 +30,11 @@ export default function SettingsPage() {
   const [formValues, setFormValues] = useState<Record<string, any>>({});
 
   // Sync state once data loads
-  if (settings && Object.keys(formValues).length === 0) {
-    setFormValues(settings);
-  }
+  useEffect(() => {
+    if (settings) {
+      setFormValues((prev) => (Object.keys(prev).length === 0 ? settings : prev));
+    }
+  }, [settings]);
 
   const handleChange = (key: string, value: any) => {
     setFormValues((prev) => ({ ...prev, [key]: value }));

@@ -23,10 +23,14 @@ export default async function SelectPlanPage() {
   }
 
   const configRes = await getSystemConfig();
-  const paymentMethods =
-    configRes.success && configRes.config?.paymentMethods
-      ? JSON.parse(configRes.config.paymentMethods)
-      : null;
+  let paymentMethods: any = null;
+  if (configRes.success && configRes.config?.paymentMethods) {
+    try {
+      paymentMethods = JSON.parse(configRes.config.paymentMethods);
+    } catch {
+      paymentMethods = null;
+    }
+  }
 
   const rawPlans = await prisma.plan.findMany({
     where: { isActive: true },
@@ -44,7 +48,7 @@ export default async function SelectPlanPage() {
     select: { id: true, name: true, location: true },
   });
 
-  const userBranchId = (session.user as any).branchId;
+  const userBranchId = session.user.branchId;
 
   return (
     <div className="bg-brand-navy-dark min-h-screen">

@@ -64,13 +64,23 @@ export const useAuthStore = create<AuthState>()(
           error: null,
         }),
 
-      logout: () =>
+      logout: () => {
+        // Clear user/tenant-scoped persisted stores to prevent cross-account leakage
+        try {
+          const { useNotificationStore } = require("./notification-store");
+          const { useCartStore } = require("./cart-store");
+          useNotificationStore.getState().clearNotifications();
+          useCartStore.getState().clearCart();
+        } catch {
+          // Ignore if stores unavailable
+        }
         set({
           user: null,
           isAuthenticated: false,
           isLoading: false,
           error: null,
-        }),
+        });
+      },
 
       updateUser: (updates) =>
         set((state) => ({

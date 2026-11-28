@@ -22,7 +22,7 @@ export function ImpersonationBanner() {
   };
 
   return (
-    <div className="relative z-50 flex select-none items-center justify-center gap-3 bg-brand-orange px-4 py-2 text-center text-sm font-semibold tracking-wide text-white">
+    <div className="relative z-30 flex select-none flex-wrap items-center justify-center gap-3 bg-brand-orange px-4 py-2 text-center text-sm font-semibold tracking-wide text-white">
       <div className="flex items-center gap-1.5">
         <Eye className="h-4 w-4 animate-pulse" />
         <span>You are currently viewing the platform as an impersonated user.</span>

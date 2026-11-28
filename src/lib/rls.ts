@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma";
+import { prisma, runWithTenantContext } from "@/lib/prisma";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 GymFlow SaaS — PostgreSQL RLS Database Session Helper
@@ -6,25 +6,41 @@ import { prisma } from "@/lib/prisma";
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Executes a database operation within a dedicated PostgreSQL session configured with tenant RLS.
- * Uses parameterized set_config to prevent SQL injection and enforce database-level isolation.
- * Time Complexity: O(1)
- * Space Complexity: O(1)
+ * Executes a database operation within a dedicated PostgreSQL transaction configured with tenant RLS.
+ * Uses parameterized set_config (local=true) and binds AsyncLocalStorage tenant context.
+ *
+ * FAIL-CLOSED: Throws if tenantId is missing. Only explicit "SUPER_ADMIN_BYPASS" is allowed.
  *
  * @param tenantId The tenant ID to scope the database session to, or "SUPER_ADMIN_BYPASS"
  * @param callback The transactional database queries to run under this tenant scope
  */
 export async function withTenantRLS<T>(
-  tenantId: string | undefined,
+  tenantId: string | undefined | null,
   callback: (tx: any) => Promise<T>,
+  options?: { maxWaitMs?: number; timeoutMs?: number },
 ): Promise<T> {
-  const effectiveTenantId = tenantId || "SUPER_ADMIN_BYPASS";
+  if (!tenantId) {
+    throw new Error(
+      "TENANT_CONTEXT_MISSING: tenantId is required for all tenant-scoped database operations. " +
+        "Ensure the user session carries a valid tenantId.",
+    );
+  }
 
-  return prisma.$transaction(async (tx) => {
-    // 100% Parameterized session variable injection (local scope: true)
-    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${effectiveTenantId}, true)`;
-    return callback(tx);
-  });
+  const isBypass = tenantId === "SUPER_ADMIN_BYPASS";
+
+  return runWithTenantContext(isBypass ? { bypass: true } : { tenantId }, () =>
+    prisma.$transaction(
+      async (tx) => {
+        // 100% Parameterized session variable injection (local scope: true -> auto-cleared on commit/rollback)
+        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+        return callback(tx);
+      },
+      {
+        maxWait: options?.maxWaitMs ?? 5000,
+        timeout: options?.timeoutMs ?? 10000,
+      },
+    ),
+  );
 }
 
 export default withTenantRLS;

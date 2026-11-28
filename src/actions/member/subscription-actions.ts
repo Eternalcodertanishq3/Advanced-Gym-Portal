@@ -3,11 +3,12 @@
 import prisma from "@/lib/prisma";
 import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { serializeData } from "@/lib/utils";
+import { withTenantRLS } from "@/lib/rls";
+import { triggerRealtimeEvent } from "@/lib/pusher-server";
 
 /**
- * Subscribe a member to a plan
+ * Subscribe a member to a plan atomically while enforcing Rule 4 renewal safeguards.
  */
 export async function subscribeToPlan({
   planId,
@@ -19,93 +20,133 @@ export async function subscribeToPlan({
   branchId?: string;
 }) {
   const session = await auth();
-  if (!session?.user || session.user.role !== "MEMBER") {
+  if (!session?.user?.id || session.user.role !== "MEMBER") {
     return { success: false, error: "Only members can subscribe to plans." };
   }
 
   try {
-    const plan = await prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan || !plan.isActive) {
-      return { success: false, error: "Plan not found or inactive." };
-    }
-
     const member = await prisma.member.findUnique({
       where: { userId: session.user.id },
-      include: { user: { select: { branchId: true } } },
+      include: {
+        user: { select: { branchId: true, tenantId: true } },
+        subscription: { select: { id: true, status: true, endDate: true } },
+      },
     });
 
     if (!member) {
       return { success: false, error: "Member profile not found." };
     }
 
-    // Use provided branchId or existing one
-    const activeBranchId = branchId || member.user.branchId;
+    const tenantId = session.user.tenantId || member.user.tenantId || null;
 
+    // Rule 4: Block early renewals when > 30 days remain on an active subscription
+    if (member.subscription && member.subscription.status === "ACTIVE") {
+      const now = new Date();
+      const end = new Date(member.subscription.endDate);
+      if (end > now) {
+        const daysRemaining = Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+        if (daysRemaining > 30) {
+          return {
+            success: false,
+            error: `Early renewal is locked. Renewal window opens 30 days before expiration (${daysRemaining} days remaining).`,
+          };
+        }
+      }
+    }
+
+    const plan = await prisma.plan.findUnique({ where: { id: planId } });
+    if (!plan || !plan.isActive) {
+      return { success: false, error: "Plan not found or inactive." };
+    }
+
+    if (tenantId && plan.tenantId && plan.tenantId !== tenantId) {
+      return { success: false, error: "Forbidden: Plan does not belong to this gym." };
+    }
+
+    const activeBranchId = branchId || member.user.branchId;
     if (!activeBranchId) {
       return { success: false, error: "Please select a branch first." };
     }
 
-    // Update user's branch if not set
-    if (!member.user.branchId && branchId) {
-      await prisma.user.update({
-        where: { id: session.user.id },
-        data: { branchId: branchId },
-      });
+    const branch = await prisma.branch.findUnique({ where: { id: activeBranchId } });
+    if (!branch || (tenantId && branch.tenantId && branch.tenantId !== tenantId)) {
+      return { success: false, error: "Invalid branch selected." };
     }
 
-    // Calculate dates
-    const startDate = new Date();
-    const endDate = new Date();
-    endDate.setDate(startDate.getDate() + plan.duration);
+    await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+      if (!member.user.branchId && branchId) {
+        await tx.user.update({
+          where: { id: session.user.id },
+          data: { branchId },
+        });
+      }
 
-    // Create or Update Subscription as PENDING
-    // Access is granted only when payment is COMPLETED
-    await prisma.subscription.upsert({
-      where: { memberId: member.id },
-      update: {
-        planId: plan.id,
-        branchId: activeBranchId,
-        startDate,
-        endDate,
-        amount: plan.price,
-        status: "PENDING",
-      },
-      create: {
+      const startDate = new Date();
+      const endDate = new Date(startDate.getTime() + plan.duration * 24 * 60 * 60 * 1000);
+
+      // Only create/update subscription to PENDING if there isn't an active unexpired subscription
+      const keepActiveStatus =
+        member.subscription?.status === "ACTIVE" &&
+        new Date(member.subscription.endDate) > startDate;
+
+      const sub = keepActiveStatus
+        ? member.subscription!
+        : await tx.subscription.upsert({
+            where: { memberId: member.id },
+            update: {
+              planId: plan.id,
+              branchId: activeBranchId,
+              startDate,
+              endDate,
+              amount: plan.price,
+              status: "PENDING",
+              tenantId,
+            },
+            create: {
+              memberId: member.id,
+              planId: plan.id,
+              branchId: activeBranchId,
+              startDate,
+              endDate,
+              amount: plan.price,
+              status: "PENDING",
+              tenantId,
+            },
+          });
+
+      await tx.payment.create({
+        data: {
+          memberId: member.id,
+          subscriptionId: sub.id,
+          branchId: activeBranchId,
+          tenantId,
+          amount: plan.price,
+          total: plan.price,
+          method: paymentMethod as any,
+          type: "SUBSCRIPTION",
+          status: "PENDING",
+          receiptNo: `REC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+          description: `Subscription to ${plan.name}`,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: session.user.id,
+          tenantId,
+          action: "UPGRADE",
+          entityType: "SUBSCRIPTION",
+          entityId: member.id,
+          newValue: { plan: plan.name, amount: Number(plan.price) },
+        },
+      });
+    });
+
+    if (tenantId) {
+      await triggerRealtimeEvent(`private-tenant-${tenantId}`, "payment:updated", {
         memberId: member.id,
-        planId: plan.id,
-        branchId: activeBranchId,
-        startDate,
-        endDate,
-        amount: plan.price,
-        status: "PENDING",
-      },
-    });
-
-    // Create a PENDING payment record
-    await prisma.payment.create({
-      data: {
-        memberId: member.id,
-        branchId: activeBranchId,
-        amount: plan.price,
-        total: plan.price,
-        method: paymentMethod as any,
-        type: "SUBSCRIPTION",
-        status: "PENDING",
-        receiptNo: `REC-${Date.now()}`,
-        description: `Subscription to ${plan.name}`,
-      },
-    });
-
-    // Record Activity
-    await prisma.auditLog.create({
-      data: {
-        userId: session.user.id,
-        action: "UPGRADE",
-        entityType: "SUBSCRIPTION",
-        entityId: member.id,
-        newValue: { plan: plan.name, amount: Number(plan.price) },
-      },
-    });
+      });
+    }
 
     revalidatePath("/member");
     revalidatePath("/super-admin/audit-logs");
@@ -118,7 +159,7 @@ export async function subscribeToPlan({
 
 export async function getMemberSubscriptionDetails() {
   const session = await auth();
-  if (!session?.user) return { success: false, error: "Not authenticated" };
+  if (!session?.user?.id) return { success: false, error: "Not authenticated" };
 
   try {
     const member = await prisma.member.findUnique({
@@ -129,6 +170,7 @@ export async function getMemberSubscriptionDetails() {
         },
         payments: {
           orderBy: { createdAt: "desc" },
+          take: 50,
         },
       },
     });

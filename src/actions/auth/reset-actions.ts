@@ -1,22 +1,37 @@
 "use server";
-// Force IDE re-evaluation
+
 import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
+import { PasswordSchema } from "@/lib/validators";
+import { verifyActiveSession } from "@/lib/action-utils";
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
-import { auth } from "@/auth";
 
 export async function resetInitialPassword(newPassword: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Not authenticated" };
+    const liveUser = await verifyActiveSession();
+
+    const parsed = PasswordSchema.safeParse(newPassword);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.errors[0].message };
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, SECURITY.BCRYPT_ROUNDS);
+    const dbUser = await prisma.user.findUnique({
+      where: { id: liveUser.id },
+      select: { passwordResetRequired: true },
+    });
+
+    if (!dbUser?.passwordResetRequired) {
+      return {
+        success: false,
+        error: "Initial password reset is not pending for this account.",
+      };
+    }
+
+    const hashedPassword = await bcrypt.hash(parsed.data, SECURITY.BCRYPT_ROUNDS);
 
     await prisma.user.update({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
       data: {
         password: hashedPassword,
         passwordResetRequired: false,

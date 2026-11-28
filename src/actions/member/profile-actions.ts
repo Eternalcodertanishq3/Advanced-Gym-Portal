@@ -44,13 +44,9 @@ export async function updateNotificationPreferences(_prefs: any) {
     const session = await auth();
     if (!session?.user?.id) return { success: false, error: "Unauthorized" };
 
-    // This would ideally be a separate JSON field or related model
-    // For now, we'll simulate success
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
-    revalidatePath("/member/profile");
-    return { success: true };
-  } catch (error) {
-    return { success: false, error: "Failed to save preferences" };
+    // TODO: Implement persistence to a UserPreferences model or JSON field
+    return { success: false, error: "Notification preferences are not yet implemented." };
+  } catch (error: unknown) {
+    return { success: false, error: "Failed to update preferences" };
   }
 }

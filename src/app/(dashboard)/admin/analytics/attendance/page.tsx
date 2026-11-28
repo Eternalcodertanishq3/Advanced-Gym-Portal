@@ -13,12 +13,15 @@ export const dynamic = "force-dynamic";
 export default async function AdminAttendanceAnalyticsPage() {
   const session = await auth();
   if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
-  // 1. Fetch recent attendance logs
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
+  // 1. Fetch recent attendance logs scoped to tenant
   const attendances = await prisma.attendance.findMany({
-    take: 50,
+    where: tenantFilter,
+    take: 200,
     orderBy: { checkIn: "desc" },
     include: {
       member: {
@@ -30,7 +33,7 @@ export default async function AdminAttendanceAnalyticsPage() {
     },
   });
 
-  // 2. Compute 24-hour turnstile footfall distribution
+  // 2. Compute real 24-hour turnstile footfall distribution
   const hourlyTrafficMap: { [hour: string]: number } = {
     "06:00": 0,
     "07:00": 0,
@@ -50,29 +53,43 @@ export default async function AdminAttendanceAnalyticsPage() {
     "21:00": 0,
   };
 
+  const weekdayCounts: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+
   attendances.forEach((att) => {
-    const hour = new Date(att.checkIn).getHours();
+    const dt = new Date(att.checkIn);
+    const hour = dt.getHours();
     const formattedHour = `${hour.toString().padStart(2, "0")}:00`;
     if (hourlyTrafficMap[formattedHour] !== undefined) {
       hourlyTrafficMap[formattedHour] += 1;
-    } else {
-      hourlyTrafficMap["18:00"] += 1;
     }
+    weekdayCounts[dt.getDay()] = (weekdayCounts[dt.getDay()] || 0) + 1;
   });
 
-  // Ensure realistic distribution fallback for chart visualization
   const hourlyTraffic = Object.entries(hourlyTrafficMap).map(([hour, count]) => ({
     hour,
-    count: Math.max(
-      count,
-      hour === "07:00" || hour === "18:00" || hour === "19:00" ? 14 : hour === "08:00" ? 11 : 4,
-    ),
+    count,
   }));
 
-  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const weeklyTraffic = days.map((day, idx) => ({
+  const sortedPeak = [...hourlyTraffic].sort((a, b) => b.count - a.count);
+  const peakWindowLabel =
+    sortedPeak[0] && sortedPeak[0].count > 0 ? `${sortedPeak[0].hour}` : "No check-ins yet";
+
+  const presentCount = attendances.filter((a) => a.status === "PRESENT").length;
+  const presentRate =
+    attendances.length > 0 ? `${Math.round((presentCount / attendances.length) * 100)}%` : "0%";
+
+  const weeklyOrder = [
+    { day: "Mon", idx: 1 },
+    { day: "Tue", idx: 2 },
+    { day: "Wed", idx: 3 },
+    { day: "Thu", idx: 4 },
+    { day: "Fri", idx: 5 },
+    { day: "Sat", idx: 6 },
+    { day: "Sun", idx: 0 },
+  ];
+  const weeklyTraffic = weeklyOrder.map(({ day, idx }) => ({
     day,
-    count: Math.max(attendances.length, 35 + ((idx * 7) % 25)),
+    count: weekdayCounts[idx] || 0,
   }));
 
   return (
@@ -110,17 +127,15 @@ export default async function AdminAttendanceAnalyticsPage() {
             <CardTitle className="text-sm font-medium text-muted-foreground">
               Peak Traffic Window
             </CardTitle>
-            <div className="text-2xl font-bold text-primary">
-              06:00 - 09:00 AM & 06:00 - 08:00 PM
-            </div>
+            <div className="text-2xl font-bold text-primary">{peakWindowLabel}</div>
           </CardHeader>
         </Card>
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-muted-foreground">
-              Turnstile Gate Success
+              Turnstile Present Rate
             </CardTitle>
-            <div className="text-2xl font-bold text-emerald-500">100%</div>
+            <div className="text-2xl font-bold text-emerald-500">{presentRate}</div>
           </CardHeader>
         </Card>
       </div>
@@ -158,7 +173,7 @@ export default async function AdminAttendanceAnalyticsPage() {
                         hour: "2-digit",
                         minute: "2-digit",
                       })}{" "}
-                      • Plan: {att.member?.subscription?.plan?.name || "Active Member"}
+                      â€¢ Plan: {att.member?.subscription?.plan?.name || "Active Member"}
                     </p>
                   </div>
                   <Badge variant={att.status === "PRESENT" ? "default" : "secondary"}>

@@ -19,6 +19,7 @@ import { cn, formatDate } from "@/lib/utils";
 import { getConversationMessages, sendMessage } from "@/actions/member/chat-actions";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
+import Pusher from "pusher-js";
 
 interface User {
   id: string;
@@ -54,14 +55,93 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
   const [mobileView, setMobileView] = useState<"list" | "chat">("list");
   const [mounted, setMounted] = useState(false);
 
+  const activeConvRef = useRef<Conversation | null>(null);
+  useEffect(() => {
+    activeConvRef.current = activeConv;
+  }, [activeConv]);
+
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // Subscribe to real-time incoming messages via Pusher
+  useEffect(() => {
+    const key = process.env.NEXT_PUBLIC_PUSHER_KEY;
+    if (!key || !currentUser.id) return;
+
+    const pusher = new Pusher(key, {
+      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER || "ap2",
+      authEndpoint: "/api/pusher/auth",
+    });
+
+    const channel = pusher.subscribe(`private-user-${currentUser.id}`);
+    channel.bind(
+      "message:new",
+      (payload: {
+        id: string;
+        conversationId: string;
+        senderId: string;
+        receiverId: string;
+        content: string;
+        createdAt: string;
+      }) => {
+        const incoming: Message = {
+          id: payload.id,
+          senderId: payload.senderId,
+          content: payload.content,
+          createdAt: new Date(payload.createdAt),
+        };
+
+        const currentActive = activeConvRef.current;
+        const isForActive =
+          currentActive &&
+          ((currentActive.id && currentActive.id === payload.conversationId) ||
+            currentActive.partner.id === payload.senderId);
+
+        if (isForActive) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming],
+          );
+          if (!currentActive.id && payload.conversationId) {
+            setActiveConv((prev) => (prev ? { ...prev, id: payload.conversationId } : prev));
+          }
+        }
+
+        setConversations((prev) => {
+          const idx = prev.findIndex(
+            (c) =>
+              (payload.conversationId && c.id === payload.conversationId) ||
+              c.partner.id === payload.senderId,
+          );
+          if (idx === -1) return prev;
+          const target = prev[idx];
+          const updated: Conversation = {
+            ...target,
+            id: target.id || payload.conversationId,
+            lastMessage: payload.content,
+            time: new Date(payload.createdAt).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+            unread: isForActive ? 0 : target.unread + 1,
+          };
+          return [updated, ...prev.filter((_, i) => i !== idx)];
+        });
+      },
+    );
+
+    return () => {
+      channel.unbind_all();
+      pusher.unsubscribe(`private-user-${currentUser.id}`);
+      pusher.disconnect();
+    };
+  }, [currentUser.id]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -73,22 +153,32 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
   }, [messages]);
 
   // Fetch messages when active conversation changes
+  const activeConvId = activeConv?.id;
   useEffect(() => {
     if (activeConv) {
-      fetchMessages(activeConv.id);
+      if (activeConv.id) {
+        fetchMessages(activeConv.id);
+      } else {
+        setMessages([]);
+      }
       setMobileView("chat");
     }
-  }, [activeConv]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConvId, activeConv?.partner.id]);
 
   const fetchMessages = async (convId: string) => {
+    if (!convId) return;
     setLoading(true);
-    const res = await getConversationMessages(convId);
-    if (res.success && res.data) {
-      setMessages(res.data as any);
-      // Mark as read locally
-      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, unread: 0 } : c)));
+    try {
+      const res = await getConversationMessages(convId);
+      if (res.success && res.data) {
+        setMessages(res.data as any);
+        // Mark as read locally
+        setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, unread: 0 } : c)));
+      }
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
@@ -100,7 +190,7 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
     setSending(true);
 
     // Optimistic update
-    const tempId = Math.random().toString();
+    const tempId = `temp-${Date.now()}`;
     const optimisticMsg: Message = {
       id: tempId,
       senderId: currentUser.id,
@@ -109,32 +199,53 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
     };
     setMessages((prev) => [...prev, optimisticMsg]);
 
-    const res = await sendMessage({
-      receiverId: activeConv.partner.id,
-      content,
-      conversationId: activeConv.id,
-    });
+    try {
+      const res = await sendMessage({
+        receiverId: activeConv.partner.id,
+        content,
+        conversationId: activeConv.id || undefined,
+      });
 
-    if (!res.success) {
+      if (!res.success || !res.data) {
+        toast.error(res.error || "Failed to send message");
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setNewMessage(content);
+      } else {
+        const sentMessage = res.data as any;
+        const resolvedConvId = sentMessage.conversationId || activeConv.id;
+
+        setMessages((prev) => prev.map((m) => (m.id === tempId ? sentMessage : m)));
+
+        if (resolvedConvId && activeConv.id !== resolvedConvId) {
+          setActiveConv((prev) => (prev ? { ...prev, id: resolvedConvId } : prev));
+        }
+
+        // Update conversations list
+        setConversations((prev) => {
+          const otherConvs = prev.filter(
+            (c) => c.partner.id !== activeConv.partner.id && c.id !== resolvedConvId,
+          );
+          const updatedActive: Conversation = {
+            ...activeConv,
+            id: resolvedConvId,
+            lastMessage: content,
+            time: "Just now",
+          };
+          return [updatedActive, ...otherConvs];
+        });
+      }
+    } catch {
       toast.error("Failed to send message");
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-    } else {
-      // Replace optimistic message with real one
-      setMessages((prev) => prev.map((m) => (m.id === tempId ? (res.data as any) : m)));
-
-      // Update conversations list
-      setConversations((prev) => {
-        const otherConvs = prev.filter((c) => c.id !== activeConv.id);
-        const updatedActive = {
-          ...activeConv,
-          lastMessage: content,
-          time: "Just now",
-        };
-        return [updatedActive, ...otherConvs];
-      });
+      setNewMessage(content);
+    } finally {
+      setSending(false);
     }
-    setSending(false);
   };
+
+  const filteredConversations = conversations.filter((conv) =>
+    conv.partner.name.toLowerCase().includes(searchQuery.toLowerCase()),
+  );
 
   return (
     <div className="surface-card flex h-[calc(100vh-140px)] w-full overflow-hidden rounded-[2.5rem] border border-border/50 shadow-2xl">
@@ -161,6 +272,8 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
           <div className="group relative">
             <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-txt-tertiary transition-colors group-focus-within:text-brand-orange" />
             <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search conversations..."
               className="h-12 rounded-2xl border-border/50 bg-surface-sunken pl-11 text-sm focus:border-brand-orange/50"
             />
@@ -168,7 +281,7 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
         </div>
 
         <div className="custom-scrollbar flex-1 overflow-y-auto px-2">
-          {conversations.length === 0 ? (
+          {filteredConversations.length === 0 ? (
             <div className="p-12 text-center">
               <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-surface-sunken">
                 <MessageSquare className="h-8 w-8 text-txt-tertiary" />
@@ -178,9 +291,9 @@ export function ChatClient({ initialConversations, currentUser }: Props) {
               </p>
             </div>
           ) : (
-            conversations.map((conv) => (
+            filteredConversations.map((conv) => (
               <div
-                key={conv.id}
+                key={conv.id || conv.partner.id}
                 onClick={() => setActiveConv(conv)}
                 className={cn(
                   "group relative mb-2 flex cursor-pointer items-center gap-4 rounded-[1.5rem] p-4 transition-all",

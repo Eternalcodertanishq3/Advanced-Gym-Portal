@@ -47,11 +47,27 @@ export const PasswordSchema = z
   .regex(/[0-9]/, "Password must contain at least one number")
   .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character");
 
+export const SafeHttpUrlSchema = z
+  .string()
+  .url("Please enter a valid URL")
+  .refine((url) => /^https?:\/\//i.test(url), "URL must use http:// or https:// protocol");
+
+export const SafeAvatarOrPathSchema = z
+  .string()
+  .refine(
+    (val) =>
+      val === "" ||
+      /^https?:\/\//i.test(val) ||
+      (/^\/[a-zA-Z0-9/_\-.]+$/.test(val) && !val.startsWith("//")),
+    "Must be an https:// URL or safe relative path",
+  );
+
 export const NameSchema = z
   .string()
+  .trim()
   .min(2, "Name must be at least 2 characters")
   .max(50, "Name must be less than 50 characters")
-  .regex(/^[a-zA-Z\s]+$/, "Name can only contain letters and spaces");
+  .regex(/^[\p{L}\s'.-]+$/u, "Name can only contain letters, spaces, hyphens, and apostrophes");
 
 export const AddressSchema = z.object({
   street: z.string().min(1, "Street is required").max(200),
@@ -143,7 +159,7 @@ export const CreateUserSchema = z.object({
   password: PasswordSchema.optional(),
   role: z.enum(["SUPER_ADMIN", "ADMIN", "RECEPTIONIST", "TRAINER", "MEMBER", "WORKER"]),
   status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"]).default("ACTIVE"),
-  avatar: z.string().url().optional().or(z.literal("")),
+  avatar: SafeAvatarOrPathSchema.optional(),
 });
 
 export const UpdateUserSchema = z.object({
@@ -151,7 +167,7 @@ export const UpdateUserSchema = z.object({
   lastName: NameSchema.optional(),
   email: EmailSchema.optional(),
   phone: PhoneSchema.optional(),
-  avatar: z.string().url().optional().or(z.literal("")),
+  avatar: SafeAvatarOrPathSchema.optional(),
   status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "PENDING"]).optional(),
 });
 
@@ -159,7 +175,7 @@ export const UpdateProfileSchema = z.object({
   firstName: NameSchema,
   lastName: NameSchema,
   phone: PhoneSchema,
-  avatar: z.string().optional(),
+  avatar: SafeAvatarOrPathSchema.optional(),
 });
 
 export const ChangePasswordSchema = z
@@ -444,7 +460,7 @@ export const ExerciseSchema = z.object({
   duration: z.coerce.number().min(0).optional(), // seconds
   rest: z.coerce.number().min(0).default(60), // seconds
   notes: z.string().max(500).optional(),
-  videoUrl: z.string().url().optional().or(z.literal("")),
+  videoUrl: SafeHttpUrlSchema.optional().or(z.literal("")),
 });
 
 export const CreateWorkoutSchema = z.object({
@@ -543,7 +559,7 @@ export const CreateProgressSchema = z.object({
     .array(
       z.object({
         type: z.enum(["FRONT", "SIDE", "BACK"]),
-        url: z.string().url(),
+        url: SafeAvatarOrPathSchema.refine((v) => v.length > 0, "Photo URL is required"),
       }),
     )
     .optional(),
@@ -673,7 +689,7 @@ export const GymSettingsSchema = z.object({
   address: z.string().max(500).optional(),
   phone: z.string().optional(),
   email: z.string().email().optional(),
-  logo: z.string().optional(),
+  logo: SafeAvatarOrPathSchema.optional(),
   workingHours: z.object({
     open: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
     close: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
@@ -691,6 +707,32 @@ export const GymSettingsSchema = z.object({
 // ═══════════════════════════════════════════════════════════════
 // IMPORT / EXPORT SCHEMAS
 // ═══════════════════════════════════════════════════════════════
+
+export const ImportMemberRowSchema = z.object({
+  firstName: NameSchema,
+  lastName: NameSchema,
+  email: EmailSchema,
+  phone: z
+    .string()
+    .trim()
+    .regex(/^(\+?[1-9]\d{7,14}|[6-9]\d{9})$/, "Invalid phone number")
+    .optional()
+    .or(z.literal("")),
+  gender: z.string().max(30).optional(),
+  dateOfBirth: z.string().max(40).optional(),
+  bloodGroup: z.string().max(10).optional(),
+  address: z.string().max(500).optional(),
+  city: z.string().max(100).optional(),
+  state: z.string().max(100).optional(),
+  pincode: z.string().max(20).optional(),
+});
+
+export const ClientErrorLogSchema = z.object({
+  errorName: z.string().max(120).optional(),
+  errorMessage: z.string().max(1000).optional(),
+  stack: z.string().max(4000).optional(),
+  context: z.record(z.unknown()).optional(),
+});
 
 export const ImportConfigSchema = z.object({
   entity: z.enum(["MEMBERS", "PAYMENTS", "ATTENDANCE", "INVENTORY", "EQUIPMENT"]),

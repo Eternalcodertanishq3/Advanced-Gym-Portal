@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
   Search,
@@ -29,7 +30,17 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { getBranches } from "@/actions/super-admin/branch-actions";
 import { impersonateUser } from "@/actions/super-admin/impersonate-actions";
 import { archiveMember, bulkArchiveMembers } from "@/actions/admin/member-management-actions";
+import { createPayment } from "@/actions/admin/payment-actions";
 import { SavedFilters } from "@/components/shared/saved-filters";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -62,8 +73,57 @@ import { Checkbox } from "@/components/ui/checkbox";
 
 export default function MembersPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { data: session } = useSession();
   const isSuperAdmin = session?.user?.role === "SUPER_ADMIN";
+
+  const [paymentModalMember, setPaymentModalMember] = useState<{
+    id: string;
+    name: string;
+    subscriptionId?: string;
+  } | null>(null);
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+
+  const handleCollectPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentModalMember) return;
+    const numericAmount = Number(paymentAmount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      toast.error("Please enter a valid positive amount");
+      return;
+    }
+
+    setSubmittingPayment(true);
+    try {
+      const res = await createPayment({
+        memberId: paymentModalMember.id,
+        subscriptionId: paymentModalMember.subscriptionId,
+        amount: numericAmount,
+        method: paymentMethod,
+        receiptNo: `REC-${Date.now().toString(36).toUpperCase()}`,
+      });
+      if (!res.success) {
+        toast.error(res.error || "Failed to record payment");
+        return;
+      }
+      toast.success(`Payment of ₹${numericAmount.toLocaleString("en-IN")} recorded`);
+      setPaymentModalMember(null);
+      setPaymentAmount("");
+      queryClient.invalidateQueries({ queryKey: ["members"] });
+      router.refresh();
+    } catch {
+      toast.error("Could not process payment");
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
+
+  const handleExportAll = () => {
+    window.open("/api/export?type=members", "_blank", "noopener,noreferrer");
+    toast.success("Downloading members export CSV...");
+  };
 
   const handleImpersonate = async (targetUserId: string) => {
     const res = await impersonateUser(targetUserId);
@@ -90,8 +150,8 @@ export default function MembersPage() {
       const res = await archiveMember(id);
       if (res.success) {
         toast.success(res.message || "Member archived successfully");
-        // Refetch by resetting search or state
         setSelectedIds(new Set());
+        queryClient.invalidateQueries({ queryKey: ["members"] });
       } else {
         toast.error(res.error || "Failed to archive member");
       }
@@ -120,6 +180,7 @@ export default function MembersPage() {
       if (res.success) {
         toast.success(res.message || "Members archived successfully");
         setSelectedIds(new Set());
+        queryClient.invalidateQueries({ queryKey: ["members"] });
       } else {
         toast.error(res.error || "Failed to archive members");
       }
@@ -228,7 +289,7 @@ export default function MembersPage() {
           <Button
             variant="outline"
             className="border-surface-sunken bg-surface-card"
-            onClick={() => toast.info("Exporting...")}
+            onClick={handleExportAll}
           >
             <Download className="mr-2 h-4 w-4" />
             Export
@@ -476,7 +537,13 @@ export default function MembersPage() {
                             </DropdownMenuItem>
                             <DropdownMenuSeparator className="bg-surface-sunken" />
                             <DropdownMenuItem
-                              onClick={() => toast.success("Payment prompt opened")}
+                              onClick={() =>
+                                setPaymentModalMember({
+                                  id: member.id,
+                                  name,
+                                  subscriptionId: member.subscription?.id,
+                                })
+                              }
                             >
                               <CreditCard className="mr-2 h-4 w-4" /> Collect Payment
                             </DropdownMenuItem>
@@ -527,6 +594,71 @@ export default function MembersPage() {
           </div>
         )}
       </div>
+
+      {/* Collect Payment Dialog */}
+      <Dialog
+        open={Boolean(paymentModalMember)}
+        onOpenChange={(open) => {
+          if (!open) setPaymentModalMember(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Collect Counter Payment</DialogTitle>
+            <DialogDescription>
+              Record a direct payment for{" "}
+              <span className="font-semibold text-foreground">{paymentModalMember?.name}</span>.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCollectPayment} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="collectAmount">Amount (₹)</Label>
+              <Input
+                id="collectAmount"
+                type="number"
+                min="1"
+                step="0.01"
+                placeholder="1500"
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                disabled={submittingPayment}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="collectMethod">Payment Method</Label>
+              <Select
+                value={paymentMethod}
+                onValueChange={setPaymentMethod}
+                disabled={submittingPayment}
+              >
+                <SelectTrigger id="collectMethod">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="CASH">Cash</SelectItem>
+                  <SelectItem value="UPI">UPI</SelectItem>
+                  <SelectItem value="CARD">Card</SelectItem>
+                  <SelectItem value="BANK_TRANSFER">Bank Transfer</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPaymentModalMember(null)}
+                disabled={submittingPayment}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingPayment}>
+                {submittingPayment ? "Recording..." : "Record Payment"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Floating Bulk Action Bar */}
       {selectedIds.size > 0 && (

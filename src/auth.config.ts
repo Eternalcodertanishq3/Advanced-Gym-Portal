@@ -1,6 +1,4 @@
 import type { NextAuthConfig } from "next-auth";
-import CredentialsProvider from "next-auth/providers/credentials";
-import bcryptjs from "bcryptjs";
 
 // This is the config used by the edge-compatible middleware
 export const authConfig = {
@@ -15,7 +13,7 @@ export const authConfig = {
     authorized({ auth, request: { nextUrl } }) {
       const isLoggedIn = !!auth?.user;
       const role = auth?.user?.role;
-      const mustReset = (auth?.user as any)?.passwordResetRequired;
+      const mustReset = auth?.user?.passwordResetRequired;
       const pathname = nextUrl.pathname;
       const isResetPage = pathname === "/reset-password";
 
@@ -33,13 +31,14 @@ export const authConfig = {
       const dashboardMap: Record<string, string> = {
         SUPER_ADMIN: "/super-admin",
         ADMIN: "/admin",
+        MANAGER: "/admin",
         RECEPTIONIST: "/receptionist",
         TRAINER: "/trainer",
         MEMBER: "/member",
         WORKER: "/worker",
       };
 
-      const userDashboard = role ? dashboardMap[role] || "/dashboard" : "/dashboard";
+      const userDashboard = role ? dashboardMap[role] || "/member" : "/member";
 
       // Protect admin routes
       if (pathname.startsWith("/super-admin")) {
@@ -61,8 +60,9 @@ export const authConfig = {
         token.id = user.id;
         token.firstName = user.firstName;
         token.lastName = user.lastName;
-        token.branchId = (user as any).branchId;
-        token.passwordResetRequired = (user as any).passwordResetRequired;
+        token.tenantId = user.tenantId ?? null;
+        token.branchId = user.branchId ?? null;
+        token.passwordResetRequired = user.passwordResetRequired;
       }
       return token;
     },
@@ -72,8 +72,9 @@ export const authConfig = {
         session.user.id = token.id as string;
         session.user.firstName = token.firstName as string;
         session.user.lastName = token.lastName as string;
-        (session.user as any).branchId = token.branchId as string;
-        (session.user as any).passwordResetRequired = token.passwordResetRequired as boolean;
+        session.user.tenantId = (token.tenantId as string | null) ?? null;
+        session.user.branchId = (token.branchId as string | null) ?? null;
+        session.user.passwordResetRequired = token.passwordResetRequired as boolean | undefined;
       }
       return session;
     },

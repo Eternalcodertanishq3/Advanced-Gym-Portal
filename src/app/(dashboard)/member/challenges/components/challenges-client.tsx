@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Zap, Target, Lock, Star, Trophy, ArrowRight, Activity } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { joinChallenge } from "@/actions/member/challenge-actions";
@@ -12,6 +13,8 @@ interface Props {
 }
 
 export function ChallengesClient({ challenges }: Props) {
+  const router = useRouter();
+  const [joiningId, setJoiningId] = useState<string | null>(null);
   const activeChallenges = challenges.filter((c: any) => c.participants.length > 0);
   const discoverChallenges = challenges.filter((c: any) => c.participants.length === 0);
 
@@ -172,15 +175,21 @@ export function ChallengesClient({ challenges }: Props) {
                   <p className="text-xs font-bold text-foreground">{ch.reward}</p>
                 </div>
                 <Button
+                  disabled={joiningId === ch.id}
                   onClick={async () => {
-                    const res = await joinChallenge(ch.id);
-                    if (res.success) {
-                      window.location.reload();
+                    setJoiningId(ch.id);
+                    try {
+                      const res = await joinChallenge(ch.id);
+                      if (res.success) {
+                        router.refresh();
+                      }
+                    } finally {
+                      setJoiningId(null);
                     }
                   }}
                   className="h-10 gap-2 rounded-xl bg-success px-6 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-success/20 transition-all hover:bg-success-dark active:scale-95"
                 >
-                  Join Mission
+                  {joiningId === ch.id ? "Joining..." : "Join Mission"}
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </div>

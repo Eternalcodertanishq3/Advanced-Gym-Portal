@@ -17,11 +17,13 @@ export default async function ReceptionistReceiptsPage() {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
+
   const receipts = await prisma.payment.findMany({
-    where: { status: "COMPLETED" },
+    where: { ...tenantFilter, status: "COMPLETED" },
     take: 50,
     orderBy: { createdAt: "desc" },
     include: {
@@ -64,12 +66,15 @@ export default async function ReceptionistReceiptsPage() {
                 <div>
                   <p className="font-mono text-sm font-semibold">{r.receiptNo}</p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
-                    Issued to {r.member.user.firstName} {r.member.user.lastName} on{" "}
-                    {new Date(r.createdAt).toLocaleDateString()}
+                    Issued to{" "}
+                    {r.member?.user
+                      ? `${r.member.user.firstName} ${r.member.user.lastName}`
+                      : "Walk-In Guest"}{" "}
+                    on {new Date(r.createdAt).toLocaleDateString()}
                   </p>
                 </div>
                 <div className="text-right">
-                  <p className="text-sm font-bold">₹{Number(r.total).toLocaleString("en-IN")}</p>
+                  <p className="text-sm font-bold">â‚¹{Number(r.total).toLocaleString("en-IN")}</p>
                   <p className="text-xs font-medium text-emerald-600">PAID ({r.method})</p>
                 </div>
               </div>

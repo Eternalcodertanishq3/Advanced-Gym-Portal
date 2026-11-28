@@ -1,4 +1,4 @@
-import { auth } from "@/auth";
+import { verifyActiveSession } from "@/lib/action-utils";
 
 export type Permission =
   | "manage:tenants" // Super Admin
@@ -85,9 +85,9 @@ export function hasPermission(role: string | undefined, permission: Permission):
 }
 
 export async function ensurePermission(permission: Permission) {
-  const session = await auth();
-  if (!session?.user?.role || !hasPermission(session.user.role, permission)) {
+  const liveUser = await verifyActiveSession();
+  if (!liveUser?.role || !hasPermission(liveUser.role, permission)) {
     throw new Error("Unauthorized: Missing required permission: " + permission);
   }
-  return session.user;
+  return liveUser;
 }

@@ -5,26 +5,29 @@ import { hasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
 import { serializeData } from "@/lib/utils";
+import { revalidatePath } from "next/cache";
 
 export async function getStaff(page = 1, limit = 10, search = "") {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:staff")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
     const safeLimit = Math.min(Math.max(1, limit), 100);
     const skip = (Math.max(1, page) - 1) * safeLimit;
 
-    let whereClause: any = {};
+    const whereClause: any = {};
+    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
+      whereClause.user = { tenantId: session.user.tenantId };
+    }
     if (search) {
-      whereClause = {
-        user: {
-          OR: [
-            { firstName: { contains: search, mode: "insensitive" } },
-            { lastName: { contains: search, mode: "insensitive" } },
-            { email: { contains: search, mode: "insensitive" } },
-          ],
-        },
+      whereClause.user = {
+        ...whereClause.user,
+        OR: [
+          { firstName: { contains: search, mode: "insensitive" } },
+          { lastName: { contains: search, mode: "insensitive" } },
+          { email: { contains: search, mode: "insensitive" } },
+        ],
       };
     }
 
@@ -60,15 +63,20 @@ export async function getStaff(page = 1, limit = 10, search = "") {
  */
 export async function getStaffAttendance(limit = 20) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:staff")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
     const safeLimit = Math.min(Math.max(1, limit), 100);
+    const where: any = {
+      user: { role: { not: "MEMBER" } },
+    };
+    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
+      where.tenantId = session.user.tenantId;
+    }
+
     const attendance = await prisma.attendance.findMany({
-      where: {
-        user: { role: { not: "MEMBER" } },
-      },
+      where,
       include: {
         user: { select: { firstName: true, lastName: true, role: true, avatar: true } },
       },
@@ -77,19 +85,24 @@ export async function getStaffAttendance(limit = 20) {
     });
 
     return { success: true, data: serializeData(attendance) };
-  } catch (error: unknown) {
+  } catch {
     return { success: false, error: "Failed to load staff attendance" };
   }
 }
 
 export async function getStaffById(id: string) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:staff")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const worker = await prisma.worker.findUnique({
-      where: { id },
+    const where: any = { id };
+    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
+      where.user = { tenantId: session.user.tenantId };
+    }
+
+    const worker = await prisma.worker.findFirst({
+      where,
       include: { user: true },
     });
     if (!worker) return { success: false, error: "Staff member not found" };
@@ -101,7 +114,7 @@ export async function getStaffById(id: string) {
 
 export async function createStaff(data: any) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:staff")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
@@ -110,14 +123,13 @@ export async function createStaff(data: any) {
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
     );
-    const tenantId = (session.user as any).tenantId;
+    const tenantId = session.user.tenantId || null;
     const { withTenantRLS } = await import("@/lib/rls");
 
-    // Atomic Transaction: Database RLS & Concurrency-safe staff creation
-    const result = await withTenantRLS(tenantId, async (tx) => {
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       const existing = await tx.user.findFirst({
         where: {
-          OR: [{ email: data.email }, { phone: data.phone }],
+          OR: [{ email: data.email }, ...(data.phone ? [{ phone: data.phone }] : [])],
         },
       });
       if (existing) throw new Error("A user with this email or phone already exists.");
@@ -132,6 +144,8 @@ export async function createStaff(data: any) {
           role: "WORKER",
           status: "ACTIVE",
           passwordResetRequired: true,
+          tenantId,
+          branchId: session.user.branchId || null,
         },
       });
 
@@ -148,7 +162,7 @@ export async function createStaff(data: any) {
       return worker;
     });
 
-    require("next/cache").revalidatePath("/admin/staff");
+    revalidatePath("/admin/staff");
     return { success: true, data: serializeData(result) };
   } catch (error: unknown) {
     console.error("Error creating staff:", error);
@@ -164,16 +178,24 @@ export async function createStaff(data: any) {
 
 export async function updateStaff(id: string, data: any) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "manage:staff")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const tenantId = (session.user as any).tenantId;
+    const tenantId = session.user.tenantId || null;
+    const existing = await prisma.worker.findFirst({
+      where: {
+        id,
+        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { user: { tenantId } } : {}),
+      },
+    });
+    if (!existing) return { success: false, error: "Staff member not found" };
+
     const { withTenantRLS } = await import("@/lib/rls");
 
-    const result = await withTenantRLS(tenantId, async (tx) => {
-      const worker = await tx.worker.update({
-        where: { id },
+    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+      return tx.worker.update({
+        where: { id: existing.id },
         data: {
           department: data.department,
           shiftStart: data.shiftStart,
@@ -191,10 +213,9 @@ export async function updateStaff(id: string, data: any) {
         },
         include: { user: true },
       });
-      return worker;
     });
 
-    require("next/cache").revalidatePath("/admin/staff");
+    revalidatePath("/admin/staff");
     return { success: true, data: serializeData(result) };
   } catch (error: unknown) {
     console.error("Error updating staff:", error);

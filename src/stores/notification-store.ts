@@ -5,7 +5,9 @@ import { persist } from "zustand/middleware";
 // 🦅 EAGLE GYM — Notification Store
 // ═══════════════════════════════════════════════════════════════
 
-interface Notification {
+const MAX_STORED_NOTIFICATIONS = 100;
+
+export interface NotificationItem {
   id: string;
   title: string;
   body: string;
@@ -15,38 +17,62 @@ interface Notification {
 }
 
 interface NotificationState {
-  notifications: Notification[];
+  scopeKey: string | null;
+  notifications: NotificationItem[];
   unreadCount: number;
-  setNotifications: (notifications: Notification[]) => void;
-  addNotification: (notification: Notification) => void;
+  syncScope: (scopeKey: string | null) => void;
+  setNotifications: (notifications: NotificationItem[]) => void;
+  addNotification: (notification: NotificationItem) => void;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
   clearNotifications: () => void;
 }
 
+function countUnread(list: NotificationItem[]): number {
+  return list.reduce((acc, n) => (n.isRead ? acc : acc + 1), 0);
+}
+
 export const useNotificationStore = create<NotificationState>()(
   persist(
     (set) => ({
+      scopeKey: null,
       notifications: [],
       unreadCount: 0,
 
-      setNotifications: (notifications) =>
-        set({
-          notifications,
-          unreadCount: notifications.filter((n) => !n.isRead).length,
+      syncScope: (scopeKey) =>
+        set((state) => {
+          if (state.scopeKey === scopeKey) return state;
+          return { scopeKey, notifications: [], unreadCount: 0 };
         }),
 
+      setNotifications: (notifications) => {
+        const bounded = notifications.slice(0, MAX_STORED_NOTIFICATIONS);
+        set({
+          notifications: bounded,
+          unreadCount: countUnread(bounded),
+        });
+      },
+
       addNotification: (notification) =>
-        set((state) => ({
-          notifications: [notification, ...state.notifications],
-          unreadCount: state.unreadCount + 1,
-        })),
+        set((state) => {
+          if (state.notifications.some((n) => n.id === notification.id)) {
+            return state;
+          }
+          const next = [notification, ...state.notifications].slice(0, MAX_STORED_NOTIFICATIONS);
+          return {
+            notifications: next,
+            unreadCount: countUnread(next),
+          };
+        }),
 
       markAsRead: (id) =>
-        set((state) => ({
-          notifications: state.notifications.map((n) => (n.id === id ? { ...n, isRead: true } : n)),
-          unreadCount: Math.max(0, state.unreadCount - 1),
-        })),
+        set((state) => {
+          const next = state.notifications.map((n) => (n.id === id ? { ...n, isRead: true } : n));
+          return {
+            notifications: next,
+            unreadCount: countUnread(next),
+          };
+        }),
 
       markAllAsRead: () =>
         set((state) => ({
@@ -54,7 +80,7 @@ export const useNotificationStore = create<NotificationState>()(
           unreadCount: 0,
         })),
 
-      clearNotifications: () => set({ notifications: [], unreadCount: 0 }),
+      clearNotifications: () => set({ scopeKey: null, notifications: [], unreadCount: 0 }),
     }),
     {
       name: "eagle-gym-notifications",

@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { toast } from "sonner";
 import {
   Facebook,
   Instagram,
@@ -22,21 +23,36 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
   const phone = config.contactPhone || "+1 (555) 000-8888";
   const email = config.supportEmail || "support@gymflowsaas.com";
 
+  const [newsletterEmail, setNewsletterEmail] = useState("");
+  const [subscribed, setSubscribed] = useState(false);
+
   const socials = [
-    { icon: Instagram, href: config.instagramUrl || "#", title: "Instagram" },
-    { icon: Facebook, href: config.facebookUrl || "#", title: "Facebook" },
-    { icon: Twitter, href: config.twitterUrl || "#", title: "Twitter" },
-    { icon: Youtube, href: config.youtubeUrl || "#", title: "Youtube" },
-  ];
+    { icon: Instagram, href: config.instagramUrl, title: "Instagram" },
+    { icon: Facebook, href: config.facebookUrl, title: "Facebook" },
+    { icon: Twitter, href: config.twitterUrl, title: "Twitter" },
+    { icon: Youtube, href: config.youtubeUrl, title: "YouTube" },
+  ].filter((s) => typeof s.href === "string" && s.href.startsWith("http"));
 
   const nameParts = gymName.split(" ");
   const firstPart = nameParts[0];
   const restPart = nameParts.slice(1).join(" ");
 
+  const handleNewsletterSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmed = newsletterEmail.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      toast.error("Please enter a valid work email address.");
+      return;
+    }
+    setSubscribed(true);
+    setNewsletterEmail("");
+    toast.success("Subscribed to GymFlow growth & release updates!");
+  };
+
   return (
     <footer className="relative overflow-hidden border-t border-white/5 bg-obsidian-950 pb-10 pt-20">
       {/* Decorative Gradient */}
-      <div className="absolute right-0 top-0 h-[500px] w-[500px] -translate-y-1/2 translate-x-1/2 rounded-full bg-brand-orange/5 blur-[120px]" />
+      <div className="pointer-events-none absolute right-0 top-0 h-[500px] w-[500px] -translate-y-1/2 translate-x-1/2 rounded-full bg-brand-orange/5 blur-[120px]" />
 
       <div className="relative z-10 mx-auto max-w-7xl px-6">
         <div className="mb-20 grid grid-cols-1 gap-12 md:grid-cols-2 lg:grid-cols-4">
@@ -57,24 +73,27 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
                 {firstPart} <span className="text-brand-orange">{restPart}</span>
               </span>
             </Link>
-            <p className="text-sm leading-relaxed text-white/50">
+            <p className="text-sm leading-relaxed text-white/65">
               {config.gymMission ||
                 "Rise above your limits. Transform your life with our elite trainers, state-of-the-art equipment, and a community built on grit and ambition."}
             </p>
-            <div className="flex items-center gap-4">
-              {socials.map((social, i) => (
-                <a
-                  key={i}
-                  href={social.href}
-                  title={social.title}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rounded-lg bg-white/5 p-2 transition-all hover:bg-brand-orange/20 hover:text-brand-orange"
-                >
-                  <social.icon className="h-5 w-5" />
-                </a>
-              ))}
-            </div>
+            {socials.length > 0 && (
+              <div className="flex items-center gap-4">
+                {socials.map((social) => (
+                  <a
+                    key={social.title}
+                    href={social.href}
+                    aria-label={social.title}
+                    title={social.title}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg bg-white/5 p-2 text-white/80 transition-colors hover:bg-brand-orange/20 hover:text-brand-orange"
+                  >
+                    <social.icon className="h-5 w-5" aria-hidden="true" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Quick Links */}
@@ -84,7 +103,7 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
               <li>
                 <Link
                   href="#roles"
-                  className="text-sm text-white/50 transition-colors hover:text-brand-orange"
+                  className="text-sm text-white/65 transition-colors hover:text-brand-orange"
                 >
                   Role Solutions
                 </Link>
@@ -92,7 +111,7 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
               <li>
                 <Link
                   href="#features"
-                  className="text-sm text-white/50 transition-colors hover:text-brand-orange"
+                  className="text-sm text-white/65 transition-colors hover:text-brand-orange"
                 >
                   Core Differentiators
                 </Link>
@@ -100,7 +119,7 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
               <li>
                 <Link
                   href="#roi-calculator"
-                  className="text-sm text-white/50 transition-colors hover:text-brand-orange"
+                  className="text-sm text-white/65 transition-colors hover:text-brand-orange"
                 >
                   ROI Calculator
                 </Link>
@@ -108,7 +127,7 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
               <li>
                 <Link
                   href="#compare"
-                  className="text-sm text-white/50 transition-colors hover:text-brand-orange"
+                  className="text-sm text-white/65 transition-colors hover:text-brand-orange"
                 >
                   Comparison Matrix
                 </Link>
@@ -116,9 +135,9 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
               <li>
                 <Link
                   href="#pricing"
-                  className="text-sm text-white/50 transition-colors hover:text-brand-orange"
+                  className="text-sm text-white/65 transition-colors hover:text-brand-orange"
                 >
-                  SaaS Pricing & Pilot
+                  SaaS Pricing &amp; Pilot
                 </Link>
               </li>
             </ul>
@@ -126,19 +145,23 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
 
           {/* Contact */}
           <div className="space-y-6">
-            <h4 className="font-bold text-white">Contact & Support</h4>
+            <h4 className="font-bold text-white">Contact &amp; Support</h4>
             <ul className="space-y-4">
-              <li className="flex items-start gap-3 text-sm text-white/50">
-                <MapPin className="h-5 w-5 shrink-0 text-brand-orange" />
+              <li className="flex items-start gap-3 text-sm text-white/65">
+                <MapPin className="h-5 w-5 shrink-0 text-brand-orange" aria-hidden="true" />
                 <span>{address}</span>
               </li>
-              <li className="flex items-center gap-3 text-sm text-white/50">
-                <Phone className="h-5 w-5 shrink-0 text-brand-orange" />
-                <span>{phone}</span>
+              <li className="flex items-center gap-3 text-sm text-white/65">
+                <Phone className="h-5 w-5 shrink-0 text-brand-orange" aria-hidden="true" />
+                <a href={`tel:${phone}`} className="transition-colors hover:text-white">
+                  {phone}
+                </a>
               </li>
-              <li className="flex items-center gap-3 text-sm text-white/50">
-                <Mail className="h-5 w-5 shrink-0 text-brand-orange" />
-                <span>{email}</span>
+              <li className="flex items-center gap-3 text-sm text-white/65">
+                <Mail className="h-5 w-5 shrink-0 text-brand-orange" aria-hidden="true" />
+                <a href={`mailto:${email}`} className="transition-colors hover:text-white">
+                  {email}
+                </a>
               </li>
             </ul>
           </div>
@@ -146,40 +169,49 @@ export function MarketingFooter({ config = {} }: { config?: Record<string, any> 
           {/* Newsletter */}
           <div className="space-y-6">
             <h4 className="font-bold text-white">Stay Ahead</h4>
-            <p className="text-sm text-white/50">
+            <p className="text-sm text-white/65">
               Get modern gym growth strategies, retention tactics, and product release updates.
             </p>
-            <div className="flex gap-2">
+            <form onSubmit={handleNewsletterSubmit} className="flex gap-2" noValidate>
+              <label htmlFor="footer-newsletter-email" className="sr-only">
+                Owner work email
+              </label>
               <input
+                id="footer-newsletter-email"
                 type="email"
-                placeholder="Owner work email"
-                className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm text-white transition-colors focus:border-brand-orange/50 focus:outline-none"
+                value={newsletterEmail}
+                onChange={(e) => setNewsletterEmail(e.target.value)}
+                placeholder={subscribed ? "Thanks for subscribing!" : "Owner work email"}
+                aria-label="Owner work email"
+                className="w-full rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm text-white transition-colors placeholder:text-white/45 focus:border-brand-orange/60 focus:outline-none"
               />
               <button
+                type="submit"
+                aria-label="Subscribe to newsletter"
                 title="Subscribe to newsletter"
                 className="rounded-xl bg-brand-orange px-4 py-2.5 text-white shadow-lg shadow-brand-orange/20 transition-transform hover:scale-105"
               >
-                <ArrowRight className="h-5 w-5" />
+                <ArrowRight className="h-5 w-5" aria-hidden="true" />
               </button>
-            </div>
+            </form>
           </div>
         </div>
 
         {/* Bottom Bar */}
-        <div className="flex flex-col items-center justify-between gap-6 border-t border-white/5 pt-10 md:flex-row">
-          <p className="text-xs font-bold uppercase tracking-widest text-white/30">
+        <div className="flex flex-col items-center justify-between gap-6 border-t border-white/10 pt-10 md:flex-row">
+          <p className="text-xs font-bold uppercase tracking-widest text-white/60">
             © {currentYear} {gymName.toUpperCase()} OPERATING SYSTEM. ALL RIGHTS RESERVED.
           </p>
           <div className="flex items-center gap-8">
             <Link
               href="/privacy"
-              className="text-xs font-bold uppercase tracking-widest text-white/30 transition-colors hover:text-white"
+              className="text-xs font-bold uppercase tracking-widest text-white/60 transition-colors hover:text-white"
             >
               Privacy Policy
             </Link>
             <Link
               href="/terms"
-              className="text-xs font-bold uppercase tracking-widest text-white/30 transition-colors hover:text-white"
+              className="text-xs font-bold uppercase tracking-widest text-white/60 transition-colors hover:text-white"
             >
               Terms of Service
             </Link>

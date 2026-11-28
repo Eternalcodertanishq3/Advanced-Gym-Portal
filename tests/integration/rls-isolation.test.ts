@@ -19,6 +19,7 @@ const mockDbState: { [tenantId: string]: any[] } = {
 };
 
 jest.mock("@/lib/prisma", () => ({
+  runWithTenantContext: jest.fn((_ctx: any, fn: () => Promise<any>) => fn()),
   prisma: {
     $transaction: jest.fn(async (cb) => {
       let currentSessionTenant: string | null = null;
@@ -80,8 +81,24 @@ describe("Cross-Tenant Database RLS & Physical Isolation Proof", () => {
       expect(members.some((m: any) => m.tenantId === "tenant_alpha")).toBe(false);
     });
 
-    it("should allow SUPER_ADMIN_BYPASS to view all cross-tenant rows for global maintenance", async () => {
-      const members = await withTenantRLS(undefined, async (tx) => {
+    it("should REJECT undefined tenantId with TENANT_CONTEXT_MISSING error (fail-closed)", async () => {
+      await expect(
+        withTenantRLS(undefined, async (tx) => {
+          return (tx as any).member.findMany({});
+        }),
+      ).rejects.toThrow("TENANT_CONTEXT_MISSING");
+    });
+
+    it("should REJECT null tenantId with TENANT_CONTEXT_MISSING error (fail-closed)", async () => {
+      await expect(
+        withTenantRLS(null, async (tx) => {
+          return (tx as any).member.findMany({});
+        }),
+      ).rejects.toThrow("TENANT_CONTEXT_MISSING");
+    });
+
+    it("should allow explicit SUPER_ADMIN_BYPASS to view all cross-tenant rows for global maintenance", async () => {
+      const members = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
         return (tx as any).member.findMany({});
       });
 

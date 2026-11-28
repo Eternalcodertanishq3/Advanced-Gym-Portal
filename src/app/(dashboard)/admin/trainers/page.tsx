@@ -32,12 +32,17 @@ export default function TrainersPage() {
 
   const trainers = data?.data || [];
 
-  const filteredTrainers = trainers.filter(
-    (t: any) =>
-      t.user.firstName.toLowerCase().includes(search.toLowerCase()) ||
-      t.user.lastName.toLowerCase().includes(search.toLowerCase()) ||
-      t.specialization?.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filteredTrainers = trainers.filter((t: any) => {
+    const specText = Array.isArray(t.specialization)
+      ? t.specialization.join(" ")
+      : t.specialization || "";
+    const q = search.toLowerCase();
+    return (
+      (t.user?.firstName || "").toLowerCase().includes(q) ||
+      (t.user?.lastName || "").toLowerCase().includes(q) ||
+      specText.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-6">
@@ -156,7 +161,7 @@ export default function TrainersPage() {
                     variant="secondary"
                     className="border border-surface-sunken bg-surface-base font-medium text-obsidian-700"
                   >
-                    <Star className="text-gold-500 mr-1 h-3 w-3" fill="currentColor" />
+                    <Star className="mr-1 h-3 w-3 text-gold-500" fill="currentColor" />
                     {trainer.rating || "New"}
                   </Badge>
                   <Badge

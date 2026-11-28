@@ -1,5 +1,7 @@
 import { getMemberById, getTrainersList } from "@/actions/admin/member-management-actions";
 import { notFound } from "next/navigation";
+import { auth } from "@/auth";
+import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDate, getInitials, getAvatarColor, cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +19,7 @@ import {
 import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AssignTrainerModal } from "@/app/(dashboard)/admin/members/components/assign-trainer-modal";
+import { PlanActionModal } from "@/app/(dashboard)/admin/members/components/plan-action-modal";
 
 export default async function MemberDetailPage({
   params,
@@ -25,8 +28,19 @@ export default async function MemberDetailPage({
 }) {
   const resolvedParams = await Promise.resolve(params);
   const { id } = resolvedParams;
+  const session = await auth();
+  const tenantFilter = session?.user?.tenantId ? { tenantId: session.user.tenantId } : {};
 
-  const [res, trainersRes] = await Promise.all([getMemberById(id), getTrainersList()]);
+  const [res, trainersRes, rawPlans] = await Promise.all([
+    getMemberById(id),
+    getTrainersList(),
+    prisma.plan.findMany({
+      where: { ...tenantFilter, isActive: true },
+      orderBy: { price: "asc" },
+      select: { id: true, name: true, duration: true, price: true },
+      take: 50,
+    }),
+  ]);
 
   if (!res.success || !res.data) {
     notFound();
@@ -38,6 +52,12 @@ export default async function MemberDetailPage({
   const initials = getInitials(name);
   const avatarColor = getAvatarColor(name);
   const trainers = trainersRes.success && trainersRes.data ? trainersRes.data : [];
+  const plans = rawPlans.map((p) => ({
+    id: p.id,
+    name: p.name,
+    duration: p.duration,
+    price: Number(p.price),
+  }));
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-6">
@@ -148,12 +168,13 @@ export default async function MemberDetailPage({
                     const canRenew = isExpired || (daysToExpiry >= 0 && daysToExpiry <= 30);
                     return (
                       <>
-                        <Button
+                        <PlanActionModal
+                          memberId={member.id}
+                          plans={plans}
+                          mode="renew"
+                          currentPlanId={member.subscription.planId}
                           disabled={!canRenew}
-                          className="mt-2 w-full bg-brand-navy text-white hover:bg-brand-navy/90"
-                        >
-                          Renew Plan
-                        </Button>
+                        />
                         {!canRenew && (
                           <p className="text-center text-[10px] text-muted-foreground">
                             Renewal option opens 30 days before expiration.
@@ -168,9 +189,7 @@ export default async function MemberDetailPage({
                   <p className="mb-4 text-sm text-muted-foreground">
                     No active subscription found.
                   </p>
-                  <Button variant="outline" className="w-full">
-                    Assign Plan
-                  </Button>
+                  <PlanActionModal memberId={member.id} plans={plans} mode="assign" />
                 </div>
               )}
             </CardContent>

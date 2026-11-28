@@ -6,8 +6,10 @@ import { ensureSuperAdmin, recordAudit } from "@/lib/action-utils";
 
 export async function getAllTestimonials() {
   try {
+    await ensureSuperAdmin();
     const testimonials = await prisma.testimonial.findMany({
       orderBy: { createdAt: "desc" },
+      take: 200,
     });
     return { success: true, testimonials };
   } catch (error) {

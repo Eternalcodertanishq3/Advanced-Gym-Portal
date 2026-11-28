@@ -3,31 +3,36 @@
 import { auth } from "@/auth";
 import { hasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { serializeData } from "@/lib/utils";
 
 export async function getAttendanceHeatmapData(year: number, month: number) {
   const session = await auth();
-  if (!session?.user || !hasPermission(session.user.role, "view:members")) {
+  if (!session?.user?.id || !hasPermission(session.user.role, "view:members")) {
     return { success: false, error: "Unauthorized" };
   }
   try {
-    const startDate = new Date(year, month, 1);
-    const endDate = new Date(year, month + 1, 0, 23, 59, 59);
+    const startDate = new Date(Date.UTC(year, month, 1));
+    const endDate = new Date(Date.UTC(year, month + 1, 0, 23, 59, 59));
+
+    const where: any = {
+      date: {
+        gte: startDate,
+        lte: endDate,
+      },
+      deletedAt: null,
+    };
+
+    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
+      where.tenantId = session.user.tenantId;
+    }
 
     const attendances = await prisma.attendance.groupBy({
       by: ["date"],
-      where: {
-        date: {
-          gte: startDate,
-          lte: endDate,
-        },
-      },
+      where,
       _count: {
         _all: true,
       },
     });
 
-    // Map to a format the heatmap understands
     const data = attendances.map((a) => {
       const count = a._count._all;
       let intensity = 0;

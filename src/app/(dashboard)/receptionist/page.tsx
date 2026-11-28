@@ -20,6 +20,7 @@ import { cn, formatCurrency, formatNumber } from "@/lib/utils";
 import { StatCard } from "@/app/(dashboard)/admin/components/stat-card";
 import { toast } from "sonner";
 import { getReceptionistDashboardStats } from "@/actions/admin/receptionist-actions";
+import { searchMemberByPhone, checkInMember } from "@/actions/admin/attendance-actions";
 import { SkeletonStatGrid } from "@/components/loaders/eagle-loader";
 
 // ═══════════════════════════════════════════════════════════════
@@ -47,30 +48,86 @@ export default function ReceptionistDashboardPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [stats, setStats] = useState<any>(null);
   const [checkInQuery, setCheckInQuery] = useState("");
+  const [checkingIn, setCheckingIn] = useState(false);
   const [recentCheckIns, setRecentCheckIns] = useState<any[]>([]);
+  const [currentTime, setCurrentTime] = useState("");
+
+  useEffect(() => {
+    const updateClock = () => {
+      setCurrentTime(
+        new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+      );
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     async function loadStats() {
       setIsLoading(true);
-      const res = await getReceptionistDashboardStats();
-      if (res.success && res.data) {
-        setStats(res.data);
-        setRecentCheckIns(res.data.recentCheckIns || []);
-      } else {
+      try {
+        const res = await getReceptionistDashboardStats();
+        if (res.success && res.data) {
+          setStats(res.data);
+          setRecentCheckIns(res.data.recentCheckIns || []);
+        } else {
+          toast.error("Failed to load stats.");
+        }
+      } catch {
         toast.error("Failed to load stats.");
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
     }
     loadStats();
   }, []);
 
-  const handleQuickCheckIn = () => {
-    if (!checkInQuery.trim()) {
-      toast.error("Please enter member name or ID");
+  const handleQuickCheckIn = async () => {
+    const query = checkInQuery.trim();
+    if (!query || query.length < 3) {
+      toast.error("Please enter a phone number or member ID (min 3 characters)");
       return;
     }
-    toast.success(`Checked in ${checkInQuery}`);
-    setCheckInQuery("");
+
+    setCheckingIn(true);
+    try {
+      const lookup = await searchMemberByPhone(query);
+      if (!lookup.success || !lookup.data) {
+        toast.error(lookup.error || "No matching member found");
+        return;
+      }
+
+      const member = lookup.data;
+      const fullName = member.user
+        ? `${member.user.firstName} ${member.user.lastName}`.trim()
+        : "Member";
+      const checkInRes = await checkInMember(member.id);
+      if (!checkInRes.success) {
+        toast.error(checkInRes.error || "Check-in failed");
+        return;
+      }
+
+      toast.success(`Checked in ${fullName}`);
+      setCheckInQuery("");
+      setRecentCheckIns((prev) => [
+        {
+          id: checkInRes.data?.id || `${member.id}-${Date.now()}`,
+          name: fullName,
+          time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+          status: "checked-in",
+        },
+        ...prev.slice(0, 4),
+      ]);
+      const refreshed = await getReceptionistDashboardStats();
+      if (refreshed.success && refreshed.data) {
+        setStats(refreshed.data);
+      }
+    } catch {
+      toast.error("Quick check-in failed. Please try again.");
+    } finally {
+      setCheckingIn(false);
+    }
   };
 
   if (isLoading) {
@@ -104,8 +161,8 @@ export default function ReceptionistDashboardPage() {
         </div>
         <div className="flex items-center gap-2 rounded-full border border-info/20 bg-info-soft px-3 py-1.5">
           <Clock className="h-3 w-3 text-info" />
-          <span className="text-xs font-bold tracking-wide text-info">
-            {new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+          <span className="text-xs font-bold tracking-wide text-info" suppressHydrationWarning>
+            {currentTime || "--:--"}
           </span>
         </div>
       </motion.div>
@@ -148,8 +205,6 @@ export default function ReceptionistDashboardPage() {
           icon={<Users className="h-6 w-6" />}
           label="Checked In Today"
           value={stats?.todayCheckIns || 0}
-          trend="+12"
-          trendUp
           color="success"
         />
         <StatCard
@@ -202,10 +257,11 @@ export default function ReceptionistDashboardPage() {
               </div>
               <button
                 onClick={handleQuickCheckIn}
-                className="flex items-center justify-center gap-2 rounded-xl bg-brand-orange px-6 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-brand-orange/90"
+                disabled={checkingIn}
+                className="flex items-center justify-center gap-2 rounded-xl bg-brand-orange px-6 py-3 text-sm font-bold text-white shadow-sm transition-all hover:bg-brand-orange/90 disabled:opacity-60"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                Check In
+                {checkingIn ? "Checking in..." : "Check In"}
               </button>
             </div>
 
@@ -302,15 +358,15 @@ export default function ReceptionistDashboardPage() {
               />
               <SummaryRow
                 icon={<Zap className="h-5 w-5 text-txt-secondary" />}
-                label="Peak Hour"
-                value="6:00 PM"
+                label="Active Classes"
+                value={stats?.todayClasses?.toString() || "0"}
                 neutral
               />
               <SummaryRow
                 icon={<TrendingUp className="h-5 w-5 text-txt-secondary" />}
-                label="Occupancy"
-                value="78%"
-                positive
+                label="Pending Dues"
+                value={stats?.pendingPayments?.toString() || "0"}
+                positive={Number(stats?.pendingPayments || 0) === 0}
               />
             </div>
 

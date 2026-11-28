@@ -19,7 +19,7 @@ export default async function PTSessionDetailPage({ params }: PageProps) {
       session.user.role !== "ADMIN" &&
       session.user.role !== "SUPER_ADMIN")
   ) {
-    redirect("/auth/login");
+    redirect("/login");
   }
 
   const { id } = await params;
@@ -35,7 +35,13 @@ export default async function PTSessionDetailPage({ params }: PageProps) {
     },
   });
 
-  if (!ptSession) {
+  if (
+    !ptSession ||
+    (session.user.role !== "SUPER_ADMIN" &&
+      session.user.tenantId &&
+      ptSession.tenantId &&
+      ptSession.tenantId !== session.user.tenantId)
+  ) {
     notFound();
   }
 
