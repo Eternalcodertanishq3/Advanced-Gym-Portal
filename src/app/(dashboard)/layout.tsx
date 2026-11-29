@@ -38,9 +38,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
     redirect("/login?error=AccountPending");
   }
 
-  // Fetch system settings for maintenance/emergency lock checks
+  // Fetch system settings for maintenance/emergency lock checks scoped to session tenant
+  const effectiveTenantId = session.user.tenantId || tenant.id || null;
   const settings = await prisma.gymSetting.findMany({
-    where: { tenantId: tenant.id || null },
+    where: { tenantId: effectiveTenantId },
   });
   const settingsMap = settings.reduce((acc: any, setting: any) => {
     acc[setting.key] = setting.value;

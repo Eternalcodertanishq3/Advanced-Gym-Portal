@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractClientIp, readBoundedText } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 
 const MAX_CSP_REPORT_BYTES = 16 * 1024; // 16KB
@@ -11,16 +12,10 @@ function sanitizeCspField(value: unknown, maxLen = 300): string {
 
 export async function POST(req: Request) {
   try {
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+    const ip = extractClientIp(req.headers);
     const limiter = await rateLimit(`api:csp-report:${ip}`, 20, 60);
     if (!limiter.success) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
-    }
-
-    const contentLength = Number(req.headers.get("content-length") || "0");
-    if (contentLength > MAX_CSP_REPORT_BYTES) {
-      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
     }
 
     const contentType = req.headers.get("content-type");
@@ -30,8 +25,8 @@ export async function POST(req: Request) {
       contentType?.includes("application/csp-report") ||
       contentType?.includes("application/json")
     ) {
-      const text = await req.text();
-      if (text.length > MAX_CSP_REPORT_BYTES) {
+      const text = await readBoundedText(req, MAX_CSP_REPORT_BYTES);
+      if (text === null) {
         return NextResponse.json({ error: "Payload too large" }, { status: 413 });
       }
       try {

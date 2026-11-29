@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { writeFile, mkdir } from "fs/promises";
 import { join } from "path";
 import crypto from "crypto";
-import { verifyActiveSession } from "@/lib/action-utils";
+import { requireActionContext, extractClientIp, readBoundedBuffer } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 
 // ═══════════════════════════════════════════════════════════════
@@ -11,6 +11,20 @@ import { rateLimit } from "@/lib/rate-limit";
 
 const ALLOWED_UPLOAD_TYPES = ["avatar", "document", "progress", "general"];
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 128 * 1024;
+
+function isSafeDocxArchive(buf: Buffer): boolean {
+  // Verify OOXML Word document entries inside ZIP container rather than accepting arbitrary ZIP/JAR files
+  const hasContentTypes = buf.includes(Buffer.from("[Content_Types].xml", "ascii"));
+  const hasWordDoc = buf.includes(Buffer.from("word/document.xml", "ascii"));
+  return hasContentTypes && hasWordDoc;
+}
+
+function isSafePdfBuffer(buf: Buffer): boolean {
+  // Reject PDFs containing active JavaScript or Launch actions
+  const headAndBody = buf.toString("latin1");
+  return !/\/(JavaScript|JS|Launch|OpenAction)\b/i.test(headAndBody);
+}
 
 function detectVerifiedMimeAndExt(
   buf: Buffer,
@@ -42,8 +56,9 @@ function detectVerifiedMimeAndExt(
   ) {
     return { mime: "image/webp", ext: "webp" };
   }
-  // PDF: %PDF-
+  // PDF: %PDF- (without active script actions)
   if (buf.subarray(0, 5).toString("ascii") === "%PDF-") {
+    if (!isSafePdfBuffer(buf)) return null;
     return { mime: "application/pdf", ext: "pdf" };
   }
   // Legacy MS Word (.doc): D0 CF 11 E0 A1 B1 1A E1
@@ -60,13 +75,14 @@ function detectVerifiedMimeAndExt(
   ) {
     return { mime: "application/msword", ext: "doc" };
   }
-  // DOCX (ZIP container PK\x03\x04) — only allow if declared as DOCX
+  // DOCX (OOXML ZIP container PK\x03\x04 with required Word entries)
   if (
     buf[0] === 0x50 &&
     buf[1] === 0x4b &&
     buf[2] === 0x03 &&
     buf[3] === 0x04 &&
-    declaredMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    declaredMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" &&
+    isSafeDocxArchive(buf)
   ) {
     return {
       mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -79,18 +95,19 @@ function detectVerifiedMimeAndExt(
 
 export async function POST(req: Request) {
   try {
-    // 1. Live Auth Check
-    let liveUser: Awaited<ReturnType<typeof verifyActiveSession>>;
+    // 1. Live Auth & Tenant Check
+    let ctx: Awaited<ReturnType<typeof requireActionContext>>;
     try {
-      liveUser = await verifyActiveSession();
+      ctx = await requireActionContext();
     } catch {
       return NextResponse.json({ error: "Unauthorized access" }, { status: 401 });
     }
 
-    // 2. Rate Limiting (User + IP)
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
-    const limiter = await rateLimit(`api:upload:${liveUser.id}:${ip}`, 10, 60);
+    // 2. Fail-closed Rate Limiting (User + IP)
+    const ip = extractClientIp(req.headers);
+    const limiter = await rateLimit(`api:upload:${ctx.userId}:${ip}`, 10, 60, {
+      failClosed: true,
+    });
     if (!limiter.success) {
       return NextResponse.json(
         { error: "Too many requests. Please try again later." },
@@ -98,13 +115,15 @@ export async function POST(req: Request) {
       );
     }
 
-    // 3. Reject oversized bodies before buffering multipart payload
-    const contentLength = Number(req.headers.get("content-length") || "0");
-    if (contentLength > MAX_UPLOAD_BYTES + 1024 * 64) {
+    // 3. Enforce streaming body size cap (blocks Transfer-Encoding: chunked OOM)
+    const boundedBody = await readBoundedBuffer(req, MAX_MULTIPART_BYTES);
+    if (!boundedBody) {
       return NextResponse.json({ error: "Payload exceeds 5MB size limit" }, { status: 413 });
     }
 
-    const formData = await req.formData();
+    const formData = await new Response(new Uint8Array(boundedBody), {
+      headers: { "content-type": req.headers.get("content-type") || "" },
+    }).formData();
     const file = formData.get("file") as File | null;
     const rawType = (formData.get("type") as string) || "general";
 
@@ -133,7 +152,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error:
-            "Invalid or unsupported file signature. Only JPG, PNG, WebP, PDF, or Word docs are allowed.",
+            "Invalid or unsupported file signature. Only JPG, PNG, WebP, safe PDF, or Word docs are allowed.",
         },
         { status: 400 },
       );
@@ -141,11 +160,12 @@ export async function POST(req: Request) {
 
     // Never reuse user-supplied filenames; generate cryptographic UUID + verified extension
     const filename = `${type}_${crypto.randomUUID()}.${verifiedFile.ext}`;
-    const tenantScope = (liveUser.tenantId || "global").replace(/[^a-zA-Z0-9_-]/g, "");
+    const tenantScope = (ctx.tenantId || "global").replace(/[^a-zA-Z0-9_-]/g, "");
 
-    // Optional external object storage webhook/endpoint (e.g. R2/S3 presigned proxy)
+    // External object storage upload (required in production)
     const storageEndpoint = process.env.STORAGE_UPLOAD_URL;
     const storageToken = process.env.STORAGE_UPLOAD_TOKEN;
+    const basePublicUrl = process.env.STORAGE_PUBLIC_URL?.replace(/\/$/, "");
 
     if (storageEndpoint && storageToken) {
       const storageRes = await fetch(
@@ -155,23 +175,31 @@ export async function POST(req: Request) {
           headers: {
             Authorization: `Bearer ${storageToken}`,
             "Content-Type": verifiedFile.mime,
+            "Content-Disposition": `attachment; filename="${filename}"`,
           },
-          body: buffer,
+          body: new Uint8Array(buffer),
+          signal: AbortSignal.timeout(10000),
         },
       );
       if (!storageRes.ok) {
         return NextResponse.json({ error: "Object storage upload failed" }, { status: 502 });
       }
-      const basePublicUrl = process.env.STORAGE_PUBLIC_URL?.replace(/\/$/, "");
-      return NextResponse.json({
-        success: true,
-        url: basePublicUrl
-          ? `${basePublicUrl}/${tenantScope}/${type}/${filename}`
-          : `/uploads/${tenantScope}/${type}/${filename}`,
-        filename,
-        size: buffer.byteLength,
-        mimeType: verifiedFile.mime,
-      });
+      if (!basePublicUrl) {
+        return NextResponse.json(
+          { error: "STORAGE_PUBLIC_URL is required when object storage is enabled." },
+          { status: 500 },
+        );
+      }
+      return NextResponse.json(
+        {
+          success: true,
+          url: `${basePublicUrl}/${tenantScope}/${type}/${filename}`,
+          filename,
+          size: buffer.byteLength,
+          mimeType: verifiedFile.mime,
+        },
+        { headers: { "X-Content-Type-Options": "nosniff" } },
+      );
     }
 
     if (process.env.NODE_ENV === "production") {
@@ -186,13 +214,16 @@ export async function POST(req: Request) {
     await mkdir(uploadDir, { recursive: true });
     await writeFile(join(uploadDir, filename), buffer);
 
-    return NextResponse.json({
-      success: true,
-      url: `/uploads/${tenantScope}/${type}/${filename}`,
-      filename,
-      size: buffer.byteLength,
-      mimeType: verifiedFile.mime,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        url: `/uploads/${tenantScope}/${type}/${filename}`,
+        filename,
+        size: buffer.byteLength,
+        mimeType: verifiedFile.mime,
+      },
+      { headers: { "X-Content-Type-Options": "nosniff" } },
+    );
   } catch (error: unknown) {
     console.error("File upload endpoint failure:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });

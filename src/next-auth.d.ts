@@ -23,6 +23,7 @@ declare module "next-auth" {
     tenantId?: string | null;
     branchId?: string | null;
     passwordResetRequired?: boolean;
+    passwordStamp?: string | null;
   }
 }
 
@@ -35,5 +36,6 @@ declare module "next-auth/jwt" {
     tenantId: string | null;
     branchId: string | null;
     passwordResetRequired?: boolean;
+    passwordStamp?: string | null;
   }
 }

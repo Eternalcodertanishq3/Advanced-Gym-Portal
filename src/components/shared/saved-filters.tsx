@@ -32,7 +32,19 @@ export function SavedFilters({ storageKey, currentFilters, onApplyFilters }: Sav
     try {
       const stored = localStorage.getItem(storageKey);
       if (stored) {
-        setPresets(JSON.parse(stored));
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          setPresets(
+            parsed.filter(
+              (p): p is SavedFilterPreset =>
+                p &&
+                typeof p.id === "string" &&
+                typeof p.name === "string" &&
+                p.filters &&
+                typeof p.filters.search === "string",
+            ),
+          );
+        }
       }
     } catch (err) {
       console.error("Failed to load saved filter presets:", err);

@@ -39,8 +39,8 @@ const formSchema = z.object({
   name: z.string().min(2, "Product name must be at least 2 characters."),
   description: z.string().optional(),
   category: z.enum(["SUPPLEMENT", "MERCHANDISE", "BEVERAGE", "EQUIPMENT", "OTHER"]),
-  price: z.coerce.number().min(0, "Price must be 0 or more."),
-  stock: z.coerce.number().min(0, "Stock must be 0 or more."),
+  price: z.coerce.number<number>().min(0, "Price must be 0 or more."),
+  stock: z.coerce.number<number>().min(0, "Stock must be 0 or more."),
   sku: z.string().min(3, "SKU is required."),
   image: z.string().optional(),
 });

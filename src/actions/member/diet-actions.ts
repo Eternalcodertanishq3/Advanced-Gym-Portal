@@ -1,48 +1,63 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
+import { z } from "zod";
+
+const LogWaterSchema = z.number().finite().int().min(1, "Water amount must be positive").max(10000);
+
+const LogMealSchema = z.object({
+  name: z.string().trim().min(1, "Meal name is required").max(120),
+  calories: z.number().finite().min(0).max(10000),
+  protein: z.number().finite().min(0).max(1000).optional(),
+  carbs: z.number().finite().min(0).max(1000).optional(),
+  fats: z.number().finite().min(0).max(1000).optional(),
+  dietPlanId: z.string().trim().min(1).optional(),
+  mealId: z.string().trim().min(1).optional(),
+});
 
 /**
  * Fetches diet plans assigned to the authenticated member.
  */
 export async function getMemberDiets() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
+    const plans = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
 
-    if (!member) {
-      return { success: false, error: "Member profile not found" };
-    }
-
-    const plans = await prisma.dietPlan.findMany({
-      where: {
-        OR: [{ memberId: member.id }, { isTemplate: true }],
-      },
-      include: {
-        meals: {
-          orderBy: { sortOrder: "asc" },
+      return tx.dietPlan.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          OR: [{ memberId: member.id }, { isTemplate: true }],
         },
-        trainer: {
-          select: {
-            user: {
-              select: {
-                firstName: true,
-                lastName: true,
-                avatar: true,
+        include: {
+          meals: {
+            orderBy: { sortOrder: "asc" },
+          },
+          trainer: {
+            select: {
+              user: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  avatar: true,
+                },
               },
             },
           },
         },
-      },
-      orderBy: [{ memberId: "desc" }, { createdAt: "desc" }],
+        orderBy: [{ memberId: "desc" }, { createdAt: "desc" }],
+      });
     });
+
+    if (!plans) {
+      return { success: false, error: "Member profile not found" };
+    }
 
     return { success: true, data: plans };
   } catch (error) {
@@ -56,22 +71,31 @@ export async function getMemberDiets() {
  */
 export async function logWater(amount: number) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const parsedAmount = LogWaterSchema.safeParse(amount);
+    if (!parsedAmount.success) {
+      return { success: false, error: parsedAmount.error.issues[0].message };
+    }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const ctx = await requireActionContext(["MEMBER"]);
+
+    const newLog = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
+
+      return tx.waterLog.create({
+        data: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          amount: parsedAmount.data,
+          date: new Date(),
+        },
+      });
     });
 
-    if (!member) return { success: false, error: "Member not found" };
-
-    const newLog = await prisma.waterLog.create({
-      data: {
-        memberId: member.id,
-        amount,
-        date: new Date(),
-      },
-    });
+    if (!newLog) return { success: false, error: "Member not found" };
 
     return { success: true, data: newLog };
   } catch (error) {
@@ -85,56 +109,59 @@ export async function logWater(amount: number) {
  */
 export async function getNutritionStats() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
+    const stats = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
 
-    if (!member) return { success: false, error: "Member not found" };
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const waterLogs = await prisma.waterLog.findMany({
-      where: {
-        memberId: member.id,
-        date: {
-          gte: today,
-        },
-      },
-      orderBy: { date: "desc" },
-    });
-
-    const mealLogs = await prisma.dietLog.findMany({
-      where: {
-        memberId: member.id,
-        createdAt: {
-          gte: today,
-        },
-      },
-      include: {
-        dietPlan: {
-          include: {
-            meals: true,
+      const [waterLogs, mealLogs, recipesCount] = await Promise.all([
+        tx.waterLog.findMany({
+          where: {
+            memberId: member.id,
+            tenantId: ctx.tenantId!,
+            date: { gte: today },
           },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+          orderBy: { date: "desc" },
+        }),
+        tx.dietLog.findMany({
+          where: {
+            memberId: member.id,
+            tenantId: ctx.tenantId!,
+            createdAt: { gte: today },
+          },
+          include: {
+            dietPlan: {
+              include: {
+                meals: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+        tx.recipe.count({
+          where: {
+            isPublic: true,
+            OR: [{ tenantId: ctx.tenantId! }, { tenantId: null }],
+          },
+        }),
+      ]);
 
-    const totalWater = waterLogs.reduce(
-      (sum: number, log: { amount: number }) => sum + log.amount,
-      0,
-    );
+      const totalWater = waterLogs.reduce(
+        (sum: number, log: { amount: number }) => sum + log.amount,
+        0,
+      );
 
-    return {
-      success: true,
-      data: {
+      return {
         todayWater: totalWater,
         waterGoal: 3500,
-        recipesCount: await prisma.recipe.count({ where: { isPublic: true } }),
+        recipesCount,
         waterLogs,
         mealLogs: mealLogs.map((log: any) => {
           const meal = log.dietPlan?.meals?.find((m: any) => m.id === log.mealId);
@@ -145,8 +172,12 @@ export async function getNutritionStats() {
             createdAt: log.createdAt,
           };
         }),
-      },
-    };
+      };
+    });
+
+    if (!stats) return { success: false, error: "Member not found" };
+
+    return { success: true, data: stats };
   } catch (error) {
     console.error("Error fetching nutrition stats:", error);
     return { success: false, error: "Failed to load stats" };
@@ -154,7 +185,7 @@ export async function getNutritionStats() {
 }
 
 /**
- * Logs a meal consumption.
+ * Logs a meal consumption with strict plan & meal ownership/tenant verification.
  */
 export async function logMeal(data: {
   name: string;
@@ -166,69 +197,113 @@ export async function logMeal(data: {
   mealId?: string;
 }) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
-
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        dietPlans: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-        },
-      },
-    });
-
-    if (!member) return { success: false, error: "Member not found" };
-
-    const activePlanId = data.dietPlanId || member.dietPlans?.[0]?.id;
-    if (!activePlanId) {
-      return { success: false, error: "No active diet plan found to log against." };
+    const parsed = LogMealSchema.safeParse(data);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
     }
 
-    // If no mealId provided (ad-hoc meal), we create a "Custom" meal entry for this plan first
-    // Or we just allow the log if the schema permitted null mealId. Since it doesn't, we'll find or create a "Custom Log" meal.
-    let targetMealId = data.mealId;
+    const ctx = await requireActionContext(["MEMBER"]);
+    const input = parsed.data;
 
-    if (!targetMealId) {
-      const customMeal = await prisma.meal.create({
-        data: {
-          dietPlanId: activePlanId,
-          name: data.name,
-          calories: data.calories,
-          protein: data.protein,
-          carbs: data.carbs,
-          fats: data.fats,
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          }),
-          sortOrder: 99,
-          items: [data.name],
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          dietPlans: {
+            orderBy: { createdAt: "desc" },
+            take: 1,
+            select: { id: true },
+          },
         },
       });
-      targetMealId = customMeal.id;
-    }
 
-    const log = await prisma.dietLog.create({
-      data: {
-        memberId: member.id,
-        dietPlanId: activePlanId,
-        mealId: targetMealId,
-        consumed: true,
-        actualCalories: data.calories,
-        notes: `Logged via dashboard: ${data.name}`,
-      },
+      if (!member) return { error: "Member not found" as const };
+
+      const activePlanId = input.dietPlanId || member.dietPlans?.[0]?.id;
+      if (!activePlanId) {
+        return { error: "No active diet plan found to log against." as const };
+      }
+
+      // Verify dietPlan belongs to this member or is a template of this member's tenant
+      const dietPlan = await tx.dietPlan.findFirst({
+        where: {
+          id: activePlanId,
+          tenantId: ctx.tenantId!,
+          OR: [{ memberId: member.id }, { isTemplate: true }],
+        },
+        select: { id: true, memberId: true, tenantId: true },
+      });
+
+      if (!dietPlan) {
+        return { error: "Forbidden: Diet plan not accessible." as const };
+      }
+
+      let targetMealId = input.mealId;
+      if (targetMealId) {
+        const existingMeal = await tx.meal.findFirst({
+          where: {
+            id: targetMealId,
+            dietPlanId: dietPlan.id,
+          },
+          select: { id: true },
+        });
+        if (!existingMeal) {
+          return { error: "Forbidden: Meal does not belong to the selected diet plan." as const };
+        }
+      } else {
+        // Only allow creating custom meals inside the member's own assigned plan (never shared templates)
+        if (dietPlan.memberId !== member.id) {
+          return {
+            error: "Forbidden: Cannot create custom meals on a shared template plan." as const,
+          };
+        }
+        const customMeal = await tx.meal.create({
+          data: {
+            dietPlanId: dietPlan.id,
+            tenantId: ctx.tenantId!,
+            name: input.name,
+            calories: input.calories,
+            protein: input.protein,
+            carbs: input.carbs,
+            fats: input.fats,
+            time: new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            }),
+            sortOrder: 99,
+            items: [input.name],
+          },
+        });
+        targetMealId = customMeal.id;
+      }
+
+      const log = await tx.dietLog.create({
+        data: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          dietPlanId: dietPlan.id,
+          mealId: targetMealId,
+          consumed: true,
+          actualCalories: input.calories,
+          notes: `Logged via dashboard: ${input.name}`,
+        },
+      });
+
+      return { log };
     });
+
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
+    }
 
     return {
       success: true,
       data: {
-        id: log.id,
-        name: data.name,
-        calories: data.calories,
-        createdAt: log.createdAt,
+        id: outcome.log.id,
+        name: input.name,
+        calories: input.calories,
+        createdAt: outcome.log.createdAt,
       },
     };
   } catch (error) {
@@ -241,13 +316,17 @@ export async function logMeal(data: {
  * Fetches curated recipes.
  */
 export async function getRecipes() {
-  const session = await auth();
-  if (!session?.user) return { success: false, error: "Unauthorized" };
   try {
-    const recipes = await prisma.recipe.findMany({
-      where: { isPublic: true },
-      orderBy: { createdAt: "desc" },
-    });
+    const ctx = await requireActionContext(["MEMBER"]);
+    const recipes = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.recipe.findMany({
+        where: {
+          isPublic: true,
+          OR: [{ tenantId: ctx.tenantId! }, { tenantId: null }],
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+    );
     return { success: true, data: recipes };
   } catch (error) {
     console.error("Error fetching recipes:", error);

@@ -315,30 +315,43 @@ export function ProgressClient({ data }: Props) {
                   <p className="text-xs text-txt-tertiary">Keep visual track of gains</p>
                 </div>
               </div>
-              {data.photos.map((photo, _idx) => (
-                <div
-                  key={photo.id}
-                  className="group relative aspect-[3/4] overflow-hidden rounded-[2.5rem] bg-surface-sunken shadow-xl"
-                >
-                  <img
-                    src={photo.photoUrl}
-                    alt="Progress"
-                    className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
-                  />
-                  <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-8 opacity-0 transition-opacity group-hover:opacity-100">
-                    <p className="text-xs font-bold uppercase tracking-widest text-brand-orange">
-                      {photo.photoType}
-                    </p>
-                    <p className="text-xl font-bold text-white">{photo.weight} kg</p>
-                    <p className="text-xs font-medium text-white/60">
-                      {formatDate(photo.createdAt)}
-                    </p>
+              {data.photos.map((photo, _idx) => {
+                const safePhotoUrl =
+                  typeof photo.photoUrl === "string" &&
+                  /^(https?:\/\/|\/)/i.test(photo.photoUrl.trim())
+                    ? photo.photoUrl.trim()
+                    : null;
+                return (
+                  <div
+                    key={photo.id}
+                    className="group relative aspect-[3/4] overflow-hidden rounded-[2.5rem] bg-surface-sunken shadow-xl"
+                  >
+                    {safePhotoUrl ? (
+                      <img
+                        src={safePhotoUrl}
+                        alt="Progress"
+                        className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-110"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-xs text-txt-tertiary">
+                        Invalid Image
+                      </div>
+                    )}
+                    <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-black/80 via-transparent to-transparent p-8 opacity-0 transition-opacity group-hover:opacity-100">
+                      <p className="text-xs font-bold uppercase tracking-widest text-brand-orange">
+                        {photo.photoType}
+                      </p>
+                      <p className="text-xl font-bold text-white">{photo.weight} kg</p>
+                      <p className="text-xs font-medium text-white/60">
+                        {formatDate(photo.createdAt)}
+                      </p>
+                    </div>
+                    <div className="absolute right-6 top-6 rounded-full border border-white/10 bg-black/40 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white backdrop-blur-md">
+                      {formatDate(photo.createdAt, "MMM yyyy")}
+                    </div>
                   </div>
-                  <div className="absolute right-6 top-6 rounded-full border border-white/10 bg-black/40 px-4 py-1.5 text-[10px] font-bold uppercase tracking-widest text-white backdrop-blur-md">
-                    {formatDate(photo.createdAt, "MMM yyyy")}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </motion.div>
         ) : (

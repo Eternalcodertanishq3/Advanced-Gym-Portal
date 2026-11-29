@@ -1,16 +1,25 @@
 import prisma from "@/lib/prisma";
-import { auth } from "@/auth";
+import { verifyActiveSession } from "@/lib/action-utils";
 
 /**
  * 🦅 EAGLE GYM — Feature Access Check
  * Checks if the current authenticated member has access to a specific feature.
  */
 export async function getMemberFeatures() {
-  const session = await auth();
-  if (!session?.user || session.user.role !== "MEMBER") return [];
+  let liveUser;
+  try {
+    liveUser = await verifyActiveSession();
+  } catch {
+    return [];
+  }
+  if (liveUser.role !== "MEMBER" || !liveUser.tenantId) return [];
 
-  const member = await prisma.member.findUnique({
-    where: { userId: session.user.id },
+  const member = await prisma.member.findFirst({
+    where: {
+      userId: liveUser.id,
+      tenantId: liveUser.tenantId,
+      status: "ACTIVE",
+    },
     include: {
       subscription: {
         include: { plan: true },
@@ -44,7 +53,7 @@ export async function hasFeature(featureId: string) {
 export async function hasActiveSubscription(userId: string) {
   const subscription = await prisma.subscription.findFirst({
     where: {
-      member: { userId },
+      member: { userId, status: "ACTIVE" },
       status: "ACTIVE",
       endDate: { gte: new Date() },
     },

@@ -1,28 +1,19 @@
 "use server";
 
-import { auth } from "@/auth";
-import { prisma, resolveTenantId } from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 
 export async function getGymSettings() {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || (await resolveTenantId()) || null;
-    if (session.user.role !== "SUPER_ADMIN" && !tenantId) {
-      return { success: false, error: "Tenant context required" };
-    }
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId;
 
-    const settings = await prisma.gymSetting.findMany({
-      where: tenantId ? { tenantId } : {},
-    });
+    const settings = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.gymSetting.findMany({
+        where: tenantId ? { tenantId } : {},
+      }),
+    );
     const settingsMap = settings.reduce((acc: Record<string, unknown>, setting) => {
       acc[setting.key] = setting.value;
       return acc;
@@ -30,40 +21,33 @@ export async function getGymSettings() {
 
     return { success: true, data: settingsMap };
   } catch (error: unknown) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
+    return { success: false, error: error instanceof Error ? error.message : "Unauthorized" };
   }
 }
 
 export async function updateGymSetting(key: string, value: any) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || (await resolveTenantId()) || null;
-    if (session.user.role !== "SUPER_ADMIN" && !tenantId) {
-      return { success: false, error: "Tenant context required" };
-    }
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId ?? null;
 
-    const existing = await prisma.gymSetting.findFirst({
-      where: { key, tenantId },
+    const setting = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const existing = await tx.gymSetting.findFirst({
+        where: { key, tenantId },
+      });
+
+      return existing
+        ? tx.gymSetting.update({
+            where: { id: existing.id },
+            data: { value, updatedBy: ctx.userId },
+          })
+        : tx.gymSetting.create({
+            data: { key, value, tenantId, updatedBy: ctx.userId },
+          });
     });
-
-    const setting = existing
-      ? await prisma.gymSetting.update({
-          where: { id: existing.id },
-          data: { value, updatedBy: session.user.id },
-        })
-      : await prisma.gymSetting.create({
-          data: { key, value, tenantId, updatedBy: session.user.id },
-        });
 
     revalidatePath("/admin/settings");
     return { success: true, data: setting };
   } catch (error: unknown) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
+    return { success: false, error: error instanceof Error ? error.message : "Unauthorized" };
   }
 }

@@ -1,19 +1,17 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 
 /**
  * Fetches system audit logs for the Super Admin.
  */
 export async function getAuditLogs(page = 1, limit = 20, search = "") {
   try {
-    const session = await auth();
-    if (!session?.user?.id || session.user.role !== "SUPER_ADMIN") {
-      return { success: false, error: "Unauthorized" };
-    }
+    await requireActionContext(["SUPER_ADMIN"]);
 
-    const skip = (page - 1) * limit;
+    const safeLimit = Math.min(Math.max(1, limit), 100);
+    const skip = (Math.max(1, page) - 1) * safeLimit;
 
     const where: any = {};
     if (search) {
@@ -25,18 +23,20 @@ export async function getAuditLogs(page = 1, limit = 20, search = "") {
       ];
     }
 
-    const [logs, total] = await Promise.all([
-      prisma.auditLog.findMany({
-        where,
-        include: {
-          user: { select: { firstName: true, lastName: true, role: true, avatar: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        skip,
-        take: limit,
-      }),
-      prisma.auditLog.count({ where }),
-    ]);
+    const [logs, total] = await withTenantRLS("SUPER_ADMIN_BYPASS", (tx) =>
+      Promise.all([
+        tx.auditLog.findMany({
+          where,
+          include: {
+            user: { select: { firstName: true, lastName: true, role: true, avatar: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          skip,
+          take: safeLimit,
+        }),
+        tx.auditLog.count({ where }),
+      ]),
+    );
 
     return {
       success: true,
@@ -44,9 +44,9 @@ export async function getAuditLogs(page = 1, limit = 20, search = "") {
         logs,
         pagination: {
           total,
-          pages: Math.ceil(total / limit),
-          page,
-          limit,
+          pages: Math.ceil(total / safeLimit),
+          page: Math.max(1, page),
+          limit: safeLimit,
         },
       },
     };

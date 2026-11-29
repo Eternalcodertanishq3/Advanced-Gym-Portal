@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { extractClientIp } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 import crypto from "crypto";
 
@@ -12,11 +13,9 @@ function verifyInternalResolveRequest(
   const secret =
     process.env.INTERNAL_API_SECRET || process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
 
+  // Fail closed in ALL environments when signing secret is unconfigured
   if (!secret) {
-    if (process.env.NODE_ENV === "production") {
-      return { ok: false, status: 500 };
-    }
-    return { ok: true };
+    return { ok: false, status: 500 };
   }
 
   const ts = req.headers.get("x-internal-resolve-ts");
@@ -45,8 +44,7 @@ function verifyInternalResolveRequest(
 }
 
 export async function GET(request: Request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+  const ip = extractClientIp(request.headers);
   const limiter = await rateLimit(`api:tenant:resolve:${ip}`, 120, 60);
   if (!limiter.success) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });

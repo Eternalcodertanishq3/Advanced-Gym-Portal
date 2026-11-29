@@ -17,17 +17,23 @@ export default async function ProfilePage() {
   const session = await auth();
   if (!session?.user) redirect("/login");
 
-  const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: {
-      firstName: true,
-      lastName: true,
-      email: true,
-      phone: true,
-      avatar: true,
-      twoFactorEnabled: true,
-    },
-  });
+  const [user, member] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: {
+        firstName: true,
+        lastName: true,
+        email: true,
+        phone: true,
+        avatar: true,
+        twoFactorEnabled: true,
+      },
+    }),
+    prisma.member.findUnique({
+      where: { userId: session.user.id },
+      select: { id: true },
+    }),
+  ]);
 
   if (!user) redirect("/login");
 
@@ -72,7 +78,7 @@ export default async function ProfilePage() {
         </TabsContent>
 
         <TabsContent value="security">
-          <SecuritySettings />
+          <SecuritySettings memberId={member?.id} />
         </TabsContent>
 
         <TabsContent value="notifications">

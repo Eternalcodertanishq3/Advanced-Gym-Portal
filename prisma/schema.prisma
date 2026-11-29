@@ -57,6 +57,28 @@ model Tenant {
   testimonials  Testimonial[]
   members       Member[]
   auditLogs     AuditLog[]
+  waterLogs     WaterLog[]
+  recipes       Recipe[]
+  challenges    Challenge[]
+  challengeParticipants ChallengeParticipant[]
+  trainers      Trainer[]
+  receptionists Receptionist[]
+  admins        Admin[]
+  workers       Worker[]
+  classSchedules ClassSchedule[]
+  classBookings ClassBooking[]
+  exercises     Exercise[]
+  workoutLogs   WorkoutLog[]
+  meals         Meal[]
+  dietLogs      DietLog[]
+  progress      Progress[]
+  progressPhotos ProgressPhoto[]
+  goals         Goal[]
+  maintenanceLogs MaintenanceLog[]
+  saleItems     SaleItem[]
+  messages      Message[]
+  userAchievements UserAchievement[]
+  xpTransactions XPTransaction[]
 
   @@map("tenants")
 }
@@ -538,8 +560,12 @@ model WaterLog {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([date])
+  @@index([tenantId])
   @@map("water_logs")
 }
 
@@ -563,6 +589,10 @@ model Recipe {
   createdBy   String?  // Trainer ID
   createdAt   DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
   @@map("recipes")
 }
 
@@ -584,8 +614,12 @@ model Challenge {
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   participants ChallengeParticipant[]
 
+  @@index([tenantId])
   @@map("challenges")
 }
 
@@ -600,7 +634,11 @@ model ChallengeParticipant {
   isCompleted Boolean  @default(false)
   joinedAt    DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@unique([challengeId, memberId])
+  @@index([tenantId])
   @@map("challenge_participants")
 }
 
@@ -630,6 +668,9 @@ model Trainer {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   // Relations
   members   Member[]
   classes   GymClass[]
@@ -639,6 +680,7 @@ model Trainer {
   messages  Message[]
 
   @@index([isActive])
+  @@index([tenantId])
   @@map("trainers")
 }
 
@@ -660,6 +702,10 @@ model Receptionist {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
   @@map("receptionists")
 }
 
@@ -680,6 +726,10 @@ model Admin {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
   @@map("admins")
 }
 
@@ -721,6 +771,10 @@ model Worker {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
   @@map("workers")
 }
 
@@ -934,12 +988,16 @@ model ClassSchedule {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   // Relations
   bookings ClassBooking[]
 
   @@index([classId])
   @@index([dayOfWeek])
   @@index([dayOfWeek, startTime])
+  @@index([tenantId])
   @@map("class_schedules")
 }
 
@@ -956,11 +1014,15 @@ model ClassBooking {
   cancelledAt  DateTime?
   cancelReason String?
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@unique([scheduleId, memberId])
   @@index([memberId])
   @@index([status])
   @@index([scheduleId, status])
   @@index([memberId, status])
+  @@index([tenantId])
   @@map("class_bookings")
 }
 
@@ -1046,7 +1108,11 @@ model Exercise {
   videoUrl    String?
   sortOrder   Int      @default(0)
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([workoutId])
+  @@index([tenantId])
   @@map("exercises")
 }
 
@@ -1066,8 +1132,12 @@ model WorkoutLog {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("workout_logs")
 }
 
@@ -1119,7 +1189,11 @@ model Meal {
   notes     String?
   sortOrder Int      @default(0)
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([dietPlanId])
+  @@index([tenantId])
   @@map("meals")
 }
 
@@ -1138,8 +1212,12 @@ model DietLog {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("diet_logs")
 }
 
@@ -1168,8 +1246,12 @@ model Progress {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("progress")
 }
 
@@ -1184,8 +1266,12 @@ model ProgressPhoto {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("progress_photos")
 }
 
@@ -1207,8 +1293,12 @@ model Goal {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([memberId])
   @@index([isAchieved])
+  @@index([tenantId])
   @@map("goals")
 }
 
@@ -1266,8 +1356,12 @@ model MaintenanceLog {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([equipmentId])
   @@index([status])
+  @@index([tenantId])
   @@map("maintenance_logs")
 }
 
@@ -1345,8 +1439,12 @@ model SaleItem {
   discount Decimal @default(0) @db.Decimal(10, 2)
   total    Decimal @db.Decimal(10, 2)
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([saleId])
   @@index([productId])
+  @@index([tenantId])
   @@map("sale_items")
 }
 
@@ -1427,10 +1525,14 @@ model Message {
   Trainer   Trainer? @relation(fields: [trainerId], references: [id])
   trainerId String?
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([conversationId])
   @@index([senderId])
   @@index([receiverId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("messages")
 }
 
@@ -1530,7 +1632,11 @@ model UserAchievement {
 
   achievedAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@unique([userId, achievementId])
+  @@index([tenantId])
   @@map("user_achievements")
 }
 
@@ -1545,8 +1651,12 @@ model XPTransaction {
 
   createdAt DateTime @default(now())
 
+  tenantId String?
+  tenant   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
   @@index([userId])
   @@index([createdAt])
+  @@index([tenantId])
   @@map("xp_transactions")
 }
 

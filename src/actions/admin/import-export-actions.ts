@@ -1,9 +1,8 @@
 "use server";
 
-import { auth } from "@/auth";
-import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/lib/permissions";
-import { getBranchContext } from "@/lib/action-utils";
+import { getBranchContext, requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { serializeData } from "@/lib/utils";
 import { SECURITY } from "@/lib/constants";
 import bcrypt from "bcryptjs";
@@ -22,26 +21,25 @@ export interface ImportMemberRow {
  * Bulk imports members from structured CSV data with ACID transaction safety.
  */
 export async function bulkImportMembers(rows: ImportMemberRow[]) {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:members")) {
-    return { success: false, error: "Unauthorized access" };
-  }
-
-  if (!rows || rows.length === 0) {
-    return { success: false, error: "No member records provided for import" };
-  }
-
-  const boundedRows = rows.slice(0, 200);
-  const { branchId, user: actor } = await getBranchContext();
-  const tenantId = actor.tenantId || session.user.tenantId || null;
-
   try {
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:members")) {
+      return { success: false, error: "Unauthorized access" };
+    }
+
+    if (!rows || rows.length === 0) {
+      return { success: false, error: "No member records provided for import" };
+    }
+
+    const boundedRows = rows.slice(0, 200);
+    const { branchId } = await getBranchContext();
+    const tenantId = ctx.tenantId;
+
     const hashedPassword = await bcrypt.hash(
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
     );
-    const { withTenantRLS } = await import("@/lib/rls");
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
       let importedCount = 0;
       let skippedCount = 0;
       const errors: string[] = [];
@@ -125,32 +123,34 @@ export async function bulkImportMembers(rows: ImportMemberRow[]) {
  * Generates structured member export data in JSON format for CSV/Excel streaming.
  */
 export async function exportMembersData() {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:members")) {
-    return { success: false, error: "Unauthorized access" };
-  }
-
-  const { branchId, role, user } = await getBranchContext();
-  const where: any = { deletedAt: null };
-  if (role !== "SUPER_ADMIN" && user.tenantId) {
-    where.tenantId = user.tenantId;
-  }
-  if (branchId) {
-    where.user = { branchId };
-  }
-
   try {
-    const members = await prisma.member.findMany({
-      where,
-      take: 1000,
-      orderBy: { joinDate: "desc" },
-      include: {
-        user: {
-          select: { firstName: true, lastName: true, email: true, phone: true, status: true },
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:members")) {
+      return { success: false, error: "Unauthorized access" };
+    }
+
+    const { branchId } = await getBranchContext();
+    const where: any = { deletedAt: null };
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
+    }
+    if (branchId) {
+      where.user = { branchId };
+    }
+
+    const members = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findMany({
+        where,
+        take: 1000,
+        orderBy: { joinDate: "desc" },
+        include: {
+          user: {
+            select: { firstName: true, lastName: true, email: true, phone: true, status: true },
+          },
+          subscription: { include: { plan: { select: { name: true, price: true } } } },
         },
-        subscription: { include: { plan: { select: { name: true, price: true } } } },
-      },
-    });
+      }),
+    );
 
     const exportRows = members.map((m) => ({
       id: m.id,

@@ -68,7 +68,7 @@ export async function impersonateUser(targetUserId: string) {
     }
 
     const signedToken = signHmacToken(
-      { targetUserId: target.id, impersonatorId: actor.id },
+      { targetUserId: target.id, impersonatorId: actor.id, targetRole: target.role },
       "impersonation",
       60 * 60 * 2 * 1000, // 2 hours
     );
@@ -82,9 +82,10 @@ export async function impersonateUser(targetUserId: string) {
       path: "/",
     });
 
-    // Record audit log
+    // Record audit log scoped to actor's tenant
     await recordAudit({
       userId: actor.id,
+      tenantId: actor.tenantId,
       action: "UPDATE",
       entityType: "USER",
       entityId: target.id,
@@ -93,7 +94,8 @@ export async function impersonateUser(targetUserId: string) {
 
     return { success: true };
   } catch (error: unknown) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
+    console.error("Impersonation failed:", error);
+    return { success: false, error: "Failed to start impersonation session" };
   }
 }
 

@@ -99,7 +99,7 @@ export function PhotoComparison({
         onTouchStart={() => setIsDragging(true)}
       >
         <motion.div
-          className="border-gold-400 absolute flex h-8 w-8 items-center justify-center rounded-full border-2 bg-white text-obsidian-900 shadow-lg"
+          className="absolute flex h-8 w-8 items-center justify-center rounded-full border-2 border-gold-400 bg-white text-obsidian-900 shadow-lg"
           whileHover={{ scale: 1.15 }}
           whileTap={{ scale: 0.95 }}
           animate={{ scale: isDragging ? 1.1 : 1 }}

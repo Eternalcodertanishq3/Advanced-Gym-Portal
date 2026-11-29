@@ -15,6 +15,8 @@ BEGIN
 
   -- 3. Create restrictive tenant isolation policy using session variable 'app.current_tenant_id'
   -- Matches Prisma camelCase column "tenantId", or allows explicit 'SUPER_ADMIN_BYPASS'
+  -- NOTE: Pre-auth/system queries (NextAuth login/OAuth, cron) must run inside withTenantRLS("SUPER_ADMIN_BYPASS", ...)
+  --       or an explicit scoped tenant session.
   EXECUTE format('
     CREATE POLICY tenant_isolation_policy ON %I
     AS RESTRICTIVE
@@ -38,26 +40,48 @@ DECLARE
     'branches',
     'users',
     'members',
+    'water_logs',
+    'recipes',
+    'challenges',
+    'challenge_participants',
+    'trainers',
+    'receptionists',
+    'admins',
+    'workers',
     'plans',
     'subscriptions',
     'payments',
     'attendance',
     'gym_classes',
+    'class_schedules',
+    'class_bookings',
     'pt_sessions',
     'workout_plans',
+    'exercises',
+    'workout_logs',
     'diet_plans',
+    'meals',
+    'diet_logs',
+    'progress',
+    'progress_photos',
+    'goals',
     'equipment',
+    'maintenance_logs',
     'products',
     'sales',
+    'sale_items',
     'tasks',
     'conversations',
+    'messages',
     'notifications',
     'documents',
-    'visitor_passes',
+    'user_achievements',
+    'xp_transactions',
+    'audit_logs',
     'gym_settings',
-    'backups',
     'testimonials',
-    'audit_logs'
+    'visitor_passes',
+    'backups'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tenant_tables LOOP

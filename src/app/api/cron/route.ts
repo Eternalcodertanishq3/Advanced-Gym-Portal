@@ -25,20 +25,17 @@ export async function GET(req: Request) {
     const now = new Date();
     const startTime = Date.now();
     const BATCH_SIZE = 250;
-    const MAX_BATCHES = 20;
+    const MAX_TIME_BUDGET_MS = 45_000;
 
     let totalExpiredSubscriptions = 0;
     let totalExpiredMembers = 0;
     let totalExpiredTenants = 0;
+    let hasMore = true;
+    let cursorId: string | undefined;
 
-    await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
-      let hasMore = true;
-      let batches = 0;
-      let cursorId: string | undefined;
-
-      // 1. Process Expired Subscriptions & Members in bounded cursor chunks
-      while (hasMore && batches < MAX_BATCHES) {
-        batches++;
+    // 1. Run each 250-row batch in its own short transaction to avoid P2028 timeouts & lock contention
+    while (hasMore && Date.now() - startTime < MAX_TIME_BUDGET_MS) {
+      const batchResult = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
         const expiredBatch = await tx.subscription.findMany({
           where: {
             status: "ACTIVE",
@@ -54,11 +51,9 @@ export async function GET(req: Request) {
         });
 
         if (expiredBatch.length === 0) {
-          hasMore = false;
-          break;
+          return { count: 0, memberCount: 0, lastId: cursorId };
         }
 
-        cursorId = expiredBatch[expiredBatch.length - 1].id;
         const subIds = expiredBatch.map((s: any) => s.id);
         const memberIds = expiredBatch.map((s: any) => s.memberId).filter(Boolean);
 
@@ -71,15 +66,24 @@ export async function GET(req: Request) {
           data: { status: "EXPIRED" },
         });
 
-        totalExpiredSubscriptions += subIds.length;
-        totalExpiredMembers += memberIds.length;
+        return {
+          count: subIds.length,
+          memberCount: memberIds.length,
+          lastId: expiredBatch[expiredBatch.length - 1].id as string,
+        };
+      });
 
-        if (expiredBatch.length < BATCH_SIZE) {
-          hasMore = false;
-        }
+      totalExpiredSubscriptions += batchResult.count;
+      totalExpiredMembers += batchResult.memberCount;
+      cursorId = batchResult.lastId;
+
+      if (batchResult.count < BATCH_SIZE) {
+        hasMore = false;
       }
+    }
 
-      // 2. Expire Overdue B2B Tenants
+    // 2. Expire Overdue B2B Tenants in isolated short transaction
+    totalExpiredTenants = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
       const expiredTenants = await tx.tenant.updateMany({
         where: {
           saasStatus: "ACTIVE",
@@ -89,7 +93,7 @@ export async function GET(req: Request) {
           saasStatus: "EXPIRED",
         },
       });
-      totalExpiredTenants = expiredTenants.count;
+      return expiredTenants.count;
     });
 
     // 3. Process overdue dunning suspensions
@@ -103,6 +107,7 @@ export async function GET(req: Request) {
       expiredTenantsCount: totalExpiredTenants,
       suspendedDunningCount: dunningResult.suspendedCount,
       executionDurationMs,
+      hasRemainingBacklog: hasMore,
     };
 
     console.debug(

@@ -73,7 +73,7 @@ export async function createTenant(rawValues: z.infer<typeof TenantSchema>) {
   } catch (error: unknown) {
     console.error("Failed to create tenant:", error);
     if (error instanceof z.ZodError) {
-      return { success: false, error: error.errors[0].message };
+      return { success: false, error: error.issues[0].message };
     }
     return {
       success: false,

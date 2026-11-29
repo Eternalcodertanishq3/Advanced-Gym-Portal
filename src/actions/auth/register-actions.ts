@@ -5,6 +5,7 @@ import bcryptjs from "bcryptjs";
 import { z } from "zod";
 import { SECURITY } from "@/lib/constants";
 import { NameSchema, PasswordSchema } from "@/lib/validators";
+import { extractClientIp } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 
 const RegisterSchema = z.object({
@@ -22,13 +23,18 @@ export async function registerUser(rawValues: z.infer<typeof RegisterSchema>) {
     const normalizedEmail = data.email.trim().toLowerCase();
     const normalizedPhone = data.phone.trim();
 
-    const rl = await rateLimit(`register:${normalizedEmail}`, 5, 300);
-    if (!rl.success) {
+    const { headers } = await import("next/headers");
+    const headersList = await headers();
+    const clientIp = extractClientIp(headersList);
+
+    const [ipEmailRl, ipRl] = await Promise.all([
+      rateLimit(`register:${normalizedEmail}:${clientIp}`, 5, 300, { failClosed: true }),
+      rateLimit(`register_ip:${clientIp}`, 15, 300, { failClosed: true }),
+    ]);
+    if (!ipEmailRl.success || !ipRl.success) {
       return { success: false, error: "Too many registration attempts. Please try again later." };
     }
 
-    const { headers } = await import("next/headers");
-    const headersList = await headers();
     const tenantSubdomain = headersList.get("x-tenant-subdomain");
 
     // Resolve tenant cleanly from middleware-verified subdomain (never trust raw x-tenant-id)
@@ -99,7 +105,7 @@ export async function registerUser(rawValues: z.infer<typeof RegisterSchema>) {
   } catch (error: unknown) {
     console.error("User registration failed:", error);
     if (error instanceof z.ZodError) {
-      return { success: false, error: error.errors[0].message };
+      return { success: false, error: error.issues[0].message };
     }
     return {
       success: false,

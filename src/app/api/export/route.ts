@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma, runWithTenantContext } from "@/lib/prisma";
-import { verifyActiveSession } from "@/lib/action-utils";
+import { requireActionContext, extractClientIp } from "@/lib/action-utils";
 import { EXPORT_LIMITS } from "@/lib/constants";
 import Papa from "papaparse";
 import { rateLimit } from "@/lib/rate-limit";
@@ -9,15 +9,10 @@ import { rateLimit } from "@/lib/rate-limit";
 // 🦅 GymFlow SaaS — Secure Member CSV Export API
 // ═══════════════════════════════════════════════════════════════
 
-function getClientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (!forwarded) return "anonymous";
-  return forwarded.split(",")[0].trim() || "anonymous";
-}
-
 function neutralizeCsvCell(value: unknown): string {
   const str = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(str)) {
+  // Prefix formula triggers even when preceded by leading whitespace or control characters
+  if (/^[\s\u0000-\u0020]*[=+\-@]/.test(str) || /^[\t\r\n]/.test(str)) {
     return `'${str}`;
   }
   return str;
@@ -25,25 +20,19 @@ function neutralizeCsvCell(value: unknown): string {
 
 export async function GET(req: Request) {
   try {
-    // 1. Live Auth & Role Check
-    let liveUser: Awaited<ReturnType<typeof verifyActiveSession>>;
+    // 1. Live Auth, Role & Tenant Check
+    let ctx: Awaited<ReturnType<typeof requireActionContext>>;
     try {
-      liveUser = await verifyActiveSession();
+      ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
     } catch {
       return NextResponse.json({ error: "Unauthorized access" }, { status: 401 });
     }
 
-    if (liveUser.role !== "ADMIN" && liveUser.role !== "SUPER_ADMIN") {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
-
-    if (liveUser.role !== "SUPER_ADMIN" && !liveUser.tenantId) {
-      return NextResponse.json({ error: "Forbidden: Missing tenant context" }, { status: 403 });
-    }
-
-    // 2. Rate Limiting (User + IP scoped)
-    const ip = getClientIp(req);
-    const limiter = await rateLimit(`api:export:${liveUser.id}:${ip}`, 5, 60);
+    // 2. Fail-closed Rate Limiting (User + IP scoped)
+    const ip = extractClientIp(req.headers);
+    const limiter = await rateLimit(`api:export:${ctx.userId}:${ip}`, 5, 60, {
+      failClosed: true,
+    });
     if (!limiter.success) {
       return NextResponse.json(
         { error: "Too many requests. Please try again later." },
@@ -56,17 +45,17 @@ export async function GET(req: Request) {
 
     // 3. Strict Tenant Isolation & Branch Ownership Check
     const userFilter: Record<string, unknown> = {};
-    if (liveUser.role !== "SUPER_ADMIN") {
-      userFilter.tenantId = liveUser.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      userFilter.tenantId = ctx.tenantId;
     }
 
     if (branchId && branchId !== "ALL") {
-      if (liveUser.role !== "SUPER_ADMIN") {
+      if (ctx.role !== "SUPER_ADMIN") {
         const branch = await prisma.branch.findUnique({
           where: { id: branchId },
           select: { tenantId: true },
         });
-        if (!branch || branch.tenantId !== liveUser.tenantId) {
+        if (!branch || branch.tenantId !== ctx.tenantId) {
           return NextResponse.json({ error: "Forbidden: Invalid branch access" }, { status: 403 });
         }
       }
@@ -74,39 +63,54 @@ export async function GET(req: Request) {
     }
 
     const maxRows =
-      liveUser.role === "SUPER_ADMIN"
+      ctx.role === "SUPER_ADMIN"
         ? EXPORT_LIMITS.SUPER_ADMIN_MAX_ROWS
         : EXPORT_LIMITS.ADMIN_MAX_ROWS;
 
-    const members = (await runWithTenantContext(
-      liveUser.role === "SUPER_ADMIN" ? { bypass: true } : { tenantId: liveUser.tenantId! },
+    const members = await runWithTenantContext(
+      ctx.role === "SUPER_ADMIN" ? { bypass: true } : { tenantId: ctx.tenantId! },
       () =>
         prisma.member.findMany({
           where: {
-            ...(liveUser.role !== "SUPER_ADMIN" ? { tenantId: liveUser.tenantId } : {}),
+            ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId } : {}),
             user: userFilter,
           },
           take: maxRows,
-          include: {
+          select: {
+            id: true,
+            gender: true,
+            dateOfBirth: true,
+            bloodGroup: true,
+            joinDate: true,
+            status: true,
             user: {
-              include: { branch: true },
+              select: {
+                firstName: true,
+                lastName: true,
+                email: true,
+                phone: true,
+                branch: { select: { name: true } },
+              },
             },
             subscription: {
-              include: { plan: true },
+              select: {
+                status: true,
+                plan: { select: { name: true } },
+              },
             },
           },
           orderBy: { joinDate: "desc" },
         }),
-    )) as any[];
+    );
 
-    // 4. Formulate CSV dataset with Formula Injection Neutralization
+    // 4. Formulate CSV dataset with Formula Injection Neutralization & null guards
     const records = members.map((m) => ({
       "Member ID": neutralizeCsvCell(m.id),
-      "First Name": neutralizeCsvCell(m.user.firstName),
-      "Last Name": neutralizeCsvCell(m.user.lastName),
-      "Email Address": neutralizeCsvCell(m.user.email),
-      "Phone Number": neutralizeCsvCell(m.user.phone || "N/A"),
-      Branch: neutralizeCsvCell(m.user.branch?.name || "N/A"),
+      "First Name": neutralizeCsvCell(m.user?.firstName || "N/A"),
+      "Last Name": neutralizeCsvCell(m.user?.lastName || "N/A"),
+      "Email Address": neutralizeCsvCell(m.user?.email || "N/A"),
+      "Phone Number": neutralizeCsvCell(m.user?.phone || "N/A"),
+      Branch: neutralizeCsvCell(m.user?.branch?.name || "N/A"),
       Gender: neutralizeCsvCell(m.gender || "N/A"),
       "Date of Birth": m.dateOfBirth ? m.dateOfBirth.toISOString().split("T")[0] : "N/A",
       "Blood Group": neutralizeCsvCell(m.bloodGroup || "N/A"),

@@ -30,7 +30,11 @@ export async function triggerPaymentReminders() {
         },
         include: {
           member: {
-            include: { user: true },
+            include: {
+              user: {
+                select: { id: true, firstName: true, email: true, phone: true },
+              },
+            },
           },
           plan: true,
         },

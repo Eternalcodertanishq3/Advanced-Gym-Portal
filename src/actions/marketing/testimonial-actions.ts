@@ -1,45 +1,49 @@
 "use server";
 
-import prisma from "@/lib/prisma";
-import { revalidatePath } from "next/cache";
+import prisma, { resolveTenantId } from "@/lib/prisma";
+import { extractClientIp } from "@/lib/action-utils";
+import { rateLimit } from "@/lib/rate-limit";
+import { headers } from "next/headers";
 import { z } from "zod";
 
 const testimonialSchema = z.object({
-  author: z.string().min(2, "Name must be at least 2 characters"),
-  role: z.string().optional(),
-  quote: z.string().min(10, "Quote must be at least 10 characters"),
-  rating: z.number().min(1).max(5).default(5),
+  author: z.string().trim().min(2, "Name must be at least 2 characters").max(80),
+  role: z.string().trim().max(80).optional(),
+  quote: z.string().trim().min(10, "Quote must be at least 10 characters").max(1000),
+  rating: z.number().int().min(1).max(5).default(5),
 });
 
 export async function submitTestimonial(formData: FormData) {
-  console.debug("Submit testimonial action called");
   try {
+    const ip = extractClientIp(await headers());
+    const rl = await rateLimit(`testimonial_submit:${ip}`, 5, 3600_000, { failClosed: true });
+    if (!rl.success) {
+      return { success: false, error: "Too many submissions. Please try again later." };
+    }
+
     const data = {
-      author: formData.get("author") as string,
-      role: formData.get("role") as string,
-      quote: formData.get("quote") as string,
+      author: (formData.get("author") as string) || "",
+      role: (formData.get("role") as string) || undefined,
+      quote: (formData.get("quote") as string) || "",
       rating: Number(formData.get("rating")) || 5,
     };
 
-    console.debug("Received data:", data);
-
     const validated = testimonialSchema.parse(data);
-    console.debug("Data validated successfully");
+    const tenantId = (await resolveTenantId()) || null;
 
-    const result = await prisma.testimonial.create({
+    await prisma.testimonial.create({
       data: {
         ...validated,
+        tenantId,
         isApproved: false,
       },
     });
-
-    console.debug("Testimonial created in DB:", result.id);
 
     return { success: true, message: "Thank you! Your feedback has been submitted for review." };
   } catch (error: unknown) {
     console.error("Testimonial submission error:", error);
     if (error instanceof z.ZodError) {
-      return { success: false, error: error.errors[0].message };
+      return { success: false, error: error.issues[0].message };
     }
     return { success: false, error: "Failed to submit feedback. Please try again." };
   }
@@ -47,9 +51,11 @@ export async function submitTestimonial(formData: FormData) {
 
 export async function getApprovedTestimonials() {
   try {
+    const tenantId = (await resolveTenantId()) || null;
     const testimonials = await prisma.testimonial.findMany({
-      where: { isApproved: true },
+      where: tenantId ? { isApproved: true, tenantId } : { isApproved: true, tenantId: null },
       orderBy: { createdAt: "desc" },
+      take: 20,
     });
     const serializedTestimonials = testimonials.map((t) => ({
       ...t,
@@ -57,7 +63,7 @@ export async function getApprovedTestimonials() {
       updatedAt: t.updatedAt ? t.updatedAt.toISOString() : null,
     }));
     return { success: true, testimonials: serializedTestimonials };
-  } catch (error) {
+  } catch {
     return { success: false, testimonials: [] };
   }
 }

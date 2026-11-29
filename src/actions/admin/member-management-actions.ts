@@ -1,21 +1,62 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { getBranchContext } from "@/lib/action-utils";
+import { getBranchContext, requireActionContext } from "@/lib/action-utils";
 import bcrypt from "bcryptjs";
-import { auth } from "@/auth";
 import { SECURITY } from "@/lib/constants";
 import { serializeData } from "@/lib/utils";
 import { withTenantRLS } from "@/lib/rls";
 import { triggerRealtimeEvent } from "@/lib/pusher-server";
+import { z } from "zod";
+
+const SAFE_USER_SELECT = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  email: true,
+  phone: true,
+  avatar: true,
+  role: true,
+  status: true,
+  branchId: true,
+  tenantId: true,
+} as const;
+
+const CreateMemberSchema = z.object({
+  email: z.string().trim().email("Valid email is required").toLowerCase(),
+  firstName: z.string().trim().min(1, "First name is required").max(60),
+  lastName: z.string().trim().min(1, "Last name is required").max(60),
+  phone: z.string().trim().max(25).optional().nullable(),
+  branchId: z.string().trim().optional().nullable(),
+  gender: z.string().trim().max(30).optional().nullable(),
+  dateOfBirth: z.string().trim().optional().nullable(),
+  address: z.string().trim().max(250).optional().nullable(),
+  emergencyContact: z.string().trim().max(120).optional().nullable(),
+});
+
+const UpdateMemberSchema = z.object({
+  firstName: z.string().trim().min(1).max(60).optional(),
+  lastName: z.string().trim().min(1).max(60).optional(),
+  phone: z.string().trim().max(25).optional().nullable(),
+  gender: z.string().trim().max(30).optional().nullable(),
+  dateOfBirth: z.string().trim().optional().nullable(),
+  address: z.string().trim().max(250).optional().nullable(),
+  emergencyContact: z.string().trim().max(120).optional().nullable(),
+});
 
 export async function getMembers(page = 1, limit = 10, search = "", filterBranchId?: string) {
   try {
     const safeLimit = Math.min(Math.max(1, limit), 100);
     const skip = (Math.max(1, page) - 1) * safeLimit;
 
-    const { branchId: contextBranchId, role, user } = await getBranchContext();
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+    ]);
+    const { branchId: contextBranchId, role } = await getBranchContext();
 
     const effectiveBranchId =
       role === "SUPER_ADMIN" && filterBranchId && filterBranchId !== "ALL"
@@ -29,8 +70,8 @@ export async function getMembers(page = 1, limit = 10, search = "", filterBranch
       },
     };
 
-    if (role !== "SUPER_ADMIN" && user.tenantId) {
-      where.tenantId = user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
 
     if (effectiveBranchId) {
@@ -56,27 +97,30 @@ export async function getMembers(page = 1, limit = 10, search = "", filterBranch
       };
     }
 
-    const [members, total] = await Promise.all([
-      prisma.member.findMany({
-        where,
-        skip,
-        take: safeLimit,
-        include: {
-          user: {
-            include: {
-              branch: true,
+    const [members, total] = await withTenantRLS(ctx.rlsScope, (tx) =>
+      Promise.all([
+        tx.member.findMany({
+          where,
+          skip,
+          take: safeLimit,
+          include: {
+            user: {
+              select: {
+                ...SAFE_USER_SELECT,
+                branch: true,
+              },
+            },
+            subscription: {
+              include: {
+                plan: true,
+              },
             },
           },
-          subscription: {
-            include: {
-              plan: true,
-            },
-          },
-        },
-        orderBy: { joinDate: "desc" },
-      }),
-      prisma.member.count({ where }),
-    ]);
+          orderBy: { joinDate: "desc" },
+        }),
+        tx.member.count({ where }),
+      ]),
+    );
 
     return {
       success: true,
@@ -98,51 +142,53 @@ export async function getMembers(page = 1, limit = 10, search = "", filterBranch
 }
 
 export async function getMemberById(id: string) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "RECEPTIONIST" &&
-      session.user.role !== "TRAINER" &&
-      session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext([
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+      "SUPER_ADMIN",
+    ]);
+
     const where: any = { id, deletedAt: null };
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
 
-    const member = await prisma.member.findFirst({
-      where,
-      include: {
-        user: {
-          include: {
-            branch: true,
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where,
+        include: {
+          user: {
+            select: {
+              ...SAFE_USER_SELECT,
+              branch: true,
+            },
+          },
+          subscription: {
+            include: {
+              plan: true,
+            },
+          },
+          trainer: {
+            include: {
+              user: {
+                select: SAFE_USER_SELECT,
+              },
+            },
+          },
+          attendance: {
+            take: 5,
+            orderBy: { date: "desc" },
+          },
+          payments: {
+            take: 5,
+            orderBy: { createdAt: "desc" },
           },
         },
-        subscription: {
-          include: {
-            plan: true,
-          },
-        },
-        trainer: {
-          include: {
-            user: true,
-          },
-        },
-        attendance: {
-          take: 5,
-          orderBy: { date: "desc" },
-        },
-        payments: {
-          take: 5,
-          orderBy: { createdAt: "desc" },
-        },
-      },
-    });
+      }),
+    );
 
     if (!member) {
       return { success: false, error: "Member not found" };
@@ -162,21 +208,39 @@ export async function getMemberById(id: string) {
 
 export async function createMember(formData: any) {
   try {
-    const { branchId: contextBranchId, user: actor } = await getBranchContext();
-    const branchId = formData.branchId || contextBranchId;
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "RECEPTIONIST", "SUPER_ADMIN"]);
+    const parsed = CreateMemberSchema.safeParse(formData);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+    const input = parsed.data;
+
+    const { branchId: contextBranchId } = await getBranchContext();
+    const branchId = input.branchId || contextBranchId || null;
 
     const hashedPassword = await bcrypt.hash(
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
     );
 
-    const tenantId = actor.tenantId || null;
+    const tenantId = ctx.tenantId;
 
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      if (branchId) {
+        const branch = await tx.branch.findUnique({
+          where: { id: branchId },
+          select: { id: true, tenantId: true },
+        });
+        if (!branch || (ctx.role !== "SUPER_ADMIN" && branch.tenantId !== tenantId)) {
+          throw new Error("Invalid branch selected for this gym.");
+        }
+      }
+
       const existingUser = await tx.user.findFirst({
         where: {
-          OR: [{ email: formData.email }, ...(formData.phone ? [{ phone: formData.phone }] : [])],
+          OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])],
         },
+        select: { id: true },
       });
 
       if (existingUser) {
@@ -185,10 +249,10 @@ export async function createMember(formData: any) {
 
       const user = await tx.user.create({
         data: {
-          email: formData.email,
-          firstName: formData.firstName,
-          lastName: formData.lastName,
-          phone: formData.phone,
+          email: input.email,
+          firstName: input.firstName,
+          lastName: input.lastName,
+          phone: input.phone ?? undefined,
           password: hashedPassword,
           passwordResetRequired: true,
           role: "MEMBER",
@@ -196,16 +260,17 @@ export async function createMember(formData: any) {
           tenantId,
           status: "ACTIVE",
         },
+        select: SAFE_USER_SELECT,
       });
 
       const member = await tx.member.create({
         data: {
           userId: user.id,
           tenantId,
-          gender: formData.gender,
-          dateOfBirth: formData.dateOfBirth ? new Date(formData.dateOfBirth) : null,
-          address: formData.address,
-          emergencyContact: formData.emergencyContact,
+          gender: (input.gender as any) ?? undefined,
+          dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+          address: input.address ?? undefined,
+          emergencyContact: input.emergencyContact ?? undefined,
           status: "ACTIVE",
           joinDate: new Date(),
         },
@@ -213,7 +278,7 @@ export async function createMember(formData: any) {
 
       await tx.auditLog.create({
         data: {
-          userId: actor.id,
+          userId: ctx.userId,
           tenantId,
           action: "CREATE",
           entityType: "MEMBER",
@@ -245,55 +310,60 @@ export async function createMember(formData: any) {
 }
 
 export async function updateMember(id: string, formData: any) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "RECEPTIONIST" &&
-      session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
-    const existing = await prisma.member.findFirst({
-      where: {
-        id,
-        deletedAt: null,
-        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
-      },
-    });
-    if (!existing) {
-      return { success: false, error: "Member not found" };
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "RECEPTIONIST", "SUPER_ADMIN"]);
+    const parsed = UpdateMemberSchema.safeParse(formData);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
     }
+    const input = parsed.data;
+    const tenantId = ctx.tenantId;
 
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const existing = await tx.member.findFirst({
+        where: {
+          id,
+          deletedAt: null,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+        },
+      });
+      if (!existing) {
+        return null;
+      }
+
       const member = await tx.member.update({
         where: { id: existing.id },
         data: {
-          gender: formData.gender,
-          dateOfBirth: formData.dateOfBirth ? new Date(formData.dateOfBirth) : null,
-          address: formData.address,
-          emergencyContact: formData.emergencyContact,
+          ...(input.gender !== undefined ? { gender: input.gender as any } : {}),
+          ...(input.dateOfBirth !== undefined
+            ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
+            : {}),
+          ...(input.address !== undefined ? { address: input.address } : {}),
+          ...(input.emergencyContact !== undefined
+            ? { emergencyContact: input.emergencyContact }
+            : {}),
         },
       });
 
       await tx.user.update({
         where: { id: member.userId },
         data: {
-          firstName: formData.firstName,
-          lastName: formData.lastName,
-          phone: formData.phone,
+          ...(input.firstName !== undefined ? { firstName: input.firstName } : {}),
+          ...(input.lastName !== undefined ? { lastName: input.lastName } : {}),
+          ...(input.phone !== undefined ? { phone: input.phone } : {}),
         },
       });
 
       return member;
     });
 
+    if (!result) {
+      return { success: false, error: "Member not found" };
+    }
+
     if (tenantId) {
       await triggerRealtimeEvent(`private-tenant-${tenantId}`, "member:updated", {
-        memberId: existing.id,
+        memberId: result.id,
         action: "UPDATE",
       });
     }
@@ -311,35 +381,23 @@ export async function updateMember(id: string, formData: any) {
 }
 
 export async function archiveMember(id: string) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "RECEPTIONIST" &&
-      session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
-    const member = await prisma.member.findFirst({
-      where: {
-        id,
-        deletedAt: null,
-        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
-      },
-      select: { id: true, userId: true, tenantId: true },
-    });
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "RECEPTIONIST", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId;
 
-    if (!member) {
-      return { success: false, error: "Member not found" };
-    }
+    const member = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const found = await tx.member.findFirst({
+        where: {
+          id,
+          deletedAt: null,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+        },
+        select: { id: true, userId: true, tenantId: true },
+      });
+      if (!found) return null;
 
-    const effectiveTenant = tenantId || member.tenantId || "SUPER_ADMIN_BYPASS";
-    await withTenantRLS(effectiveTenant, async (tx) => {
       await tx.member.update({
-        where: { id: member.id },
+        where: { id: found.id },
         data: {
           status: "INACTIVE",
           deletedAt: new Date(),
@@ -347,7 +405,7 @@ export async function archiveMember(id: string) {
       });
 
       await tx.user.update({
-        where: { id: member.userId },
+        where: { id: found.userId },
         data: {
           status: "INACTIVE",
           deletedAt: new Date(),
@@ -356,15 +414,21 @@ export async function archiveMember(id: string) {
 
       await tx.auditLog.create({
         data: {
-          userId: session.user.id,
-          tenantId: member.tenantId || tenantId,
+          userId: ctx.userId,
+          tenantId: found.tenantId || tenantId,
           action: "DELETE",
           entityType: "MEMBER",
-          entityId: member.id,
+          entityId: found.id,
           newValue: { archived: true },
         },
       });
+
+      return found;
     });
+
+    if (!member) {
+      return { success: false, error: "Member not found" };
+    }
 
     if (member.tenantId || tenantId) {
       await triggerRealtimeEvent(
@@ -389,41 +453,31 @@ export async function archiveMember(id: string) {
 }
 
 export async function bulkArchiveMembers(ids: string[]) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "RECEPTIONIST" &&
-      session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   if (!ids || ids.length === 0) {
     return { success: false, error: "No members specified for bulk archiving." };
   }
 
   try {
-    const tenantId = session.user.tenantId || null;
-    const members = await prisma.member.findMany({
-      where: {
-        id: { in: ids },
-        deletedAt: null,
-        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
-      },
-      select: { id: true, userId: true },
-    });
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "RECEPTIONIST", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId;
 
-    if (members.length === 0) {
-      return { success: false, error: "No matching members found" };
-    }
+    const memberIds = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const members = await tx.member.findMany({
+        where: {
+          id: { in: ids },
+          deletedAt: null,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+        },
+        select: { id: true, userId: true },
+      });
 
-    const memberIds = members.map((m) => m.id);
-    const userIds = members.map((m) => m.userId);
+      if (members.length === 0) return [];
 
-    await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+      const mIds = members.map((m) => m.id);
+      const uIds = members.map((m) => m.userId);
+
       await tx.member.updateMany({
-        where: { id: { in: memberIds } },
+        where: { id: { in: mIds } },
         data: {
           status: "INACTIVE",
           deletedAt: new Date(),
@@ -431,7 +485,7 @@ export async function bulkArchiveMembers(ids: string[]) {
       });
 
       await tx.user.updateMany({
-        where: { id: { in: userIds } },
+        where: { id: { in: uIds } },
         data: {
           status: "INACTIVE",
           deletedAt: new Date(),
@@ -440,15 +494,21 @@ export async function bulkArchiveMembers(ids: string[]) {
 
       await tx.auditLog.create({
         data: {
-          userId: session.user.id,
+          userId: ctx.userId,
           tenantId,
           action: "DELETE",
           entityType: "MEMBER",
-          entityId: memberIds.join(",").slice(0, 255),
-          newValue: { count: memberIds.length, bulk: true, archived: true },
+          entityId: mIds.join(",").slice(0, 255),
+          newValue: { count: mIds.length, bulk: true, archived: true },
         },
       });
+
+      return mIds;
     });
+
+    if (memberIds.length === 0) {
+      return { success: false, error: "No matching members found" };
+    }
 
     if (tenantId) {
       await triggerRealtimeEvent(`private-tenant-${tenantId}`, "member:updated", {
@@ -471,68 +531,87 @@ export async function bulkArchiveMembers(ids: string[]) {
 }
 
 export async function assignTrainerToMember(memberId: string, trainerId: string | null) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" &&
-      session.user.role !== "MANAGER" &&
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.role !== "RECEPTIONIST")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
-    const existing = await prisma.member.findFirst({
-      where: {
-        id: memberId,
-        deletedAt: null,
-        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
-      },
-    });
-    if (!existing) {
-      return { success: false, error: "Member not found" };
-    }
-
+    const ctx = await requireActionContext(["ADMIN", "MANAGER", "SUPER_ADMIN", "RECEPTIONIST"]);
+    const tenantId = ctx.tenantId;
     const effectiveTrainerId = trainerId && trainerId !== "none" ? trainerId : null;
 
-    const updatedMember = await prisma.member.update({
-      where: { id: existing.id },
-      data: {
-        trainerId: effectiveTrainerId,
-      },
-      include: {
-        user: true,
-        trainer: {
-          include: {
-            user: true,
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const existing = await tx.member.findFirst({
+        where: {
+          id: memberId,
+          deletedAt: null,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+        },
+        select: { id: true, tenantId: true },
+      });
+      if (!existing) {
+        return { error: "Member not found" as const };
+      }
+
+      if (effectiveTrainerId) {
+        const trainer = await tx.trainer.findFirst({
+          where: {
+            id: effectiveTrainerId,
+            isActive: true,
+            ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+            user: {
+              deletedAt: null,
+              status: "ACTIVE",
+              ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+            },
+          },
+          select: { id: true },
+        });
+        if (!trainer) {
+          return { error: "Selected trainer not found in this gym" as const };
+        }
+      }
+
+      const updatedMember = await tx.member.update({
+        where: { id: existing.id },
+        data: {
+          trainerId: effectiveTrainerId,
+        },
+        include: {
+          user: { select: SAFE_USER_SELECT },
+          trainer: {
+            include: {
+              user: { select: SAFE_USER_SELECT },
+            },
           },
         },
-      },
-    });
+      });
 
-    await prisma.auditLog.create({
-      data: {
-        userId: session.user.id,
-        tenantId: existing.tenantId || tenantId,
-        action: "UPDATE",
-        entityType: "MEMBER",
-        entityId: existing.id,
-        newValue: {
-          trainerId: effectiveTrainerId,
-          trainerName: updatedMember.trainer
-            ? `${updatedMember.trainer.user.firstName} ${updatedMember.trainer.user.lastName}`
-            : null,
+      await tx.auditLog.create({
+        data: {
+          userId: ctx.userId,
+          tenantId: existing.tenantId || tenantId,
+          action: "UPDATE",
+          entityType: "MEMBER",
+          entityId: existing.id,
+          newValue: {
+            trainerId: effectiveTrainerId,
+            trainerName: updatedMember.trainer
+              ? `${updatedMember.trainer.user.firstName} ${updatedMember.trainer.user.lastName}`
+              : null,
+          },
         },
-      },
+      });
+
+      return { existing, updatedMember };
     });
 
-    if (existing.tenantId || tenantId) {
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
+    }
+
+    if (outcome.existing.tenantId || tenantId) {
       await triggerRealtimeEvent(
-        `private-tenant-${existing.tenantId || tenantId}`,
+        `private-tenant-${outcome.existing.tenantId || tenantId}`,
         "member:updated",
         {
-          memberId: existing.id,
+          memberId: outcome.existing.id,
           action: "ASSIGN_TRAINER",
         },
       );
@@ -541,7 +620,7 @@ export async function assignTrainerToMember(memberId: string, trainerId: string 
     revalidatePath(`/admin/members/${memberId}`);
     revalidatePath("/admin/members");
 
-    return { success: true, data: serializeData(updatedMember) };
+    return { success: true, data: serializeData(outcome.updatedMember) };
   } catch (error: unknown) {
     console.error("Error assigning trainer:", error);
     return {
@@ -552,12 +631,10 @@ export async function assignTrainerToMember(memberId: string, trainerId: string 
 }
 
 export async function getTrainersList() {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const { branchId, role, user } = await getBranchContext();
+    const ctx = await requireActionContext();
+    const { branchId, role } = await getBranchContext();
+
     const where: any = {
       isActive: true,
       user: {
@@ -565,26 +642,29 @@ export async function getTrainersList() {
         status: "ACTIVE",
       },
     };
-    if (role !== "SUPER_ADMIN" && user.tenantId) {
-      where.user.tenantId = user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
+      where.user.tenantId = ctx.tenantId!;
     }
     if (role !== "SUPER_ADMIN" && branchId) {
       where.user.branchId = branchId;
     }
 
-    const trainers = await prisma.trainer.findMany({
-      where,
-      include: {
-        user: true,
-        _count: {
-          select: {
-            members: true,
+    const trainers = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.trainer.findMany({
+        where,
+        include: {
+          user: { select: SAFE_USER_SELECT },
+          _count: {
+            select: {
+              members: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+    );
 
     return { success: true, data: serializeData(trainers) };
   } catch (error: unknown) {

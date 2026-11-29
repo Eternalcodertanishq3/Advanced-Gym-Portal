@@ -1,4 +1,38 @@
 /** @type {import('next').NextConfig} */
+const cloudinaryCloudName = process.env.CLOUDINARY_CLOUD_NAME?.replace(/[^a-zA-Z0-9_-]/g, "");
+
+const remotePatterns = [
+  ...(process.env.NODE_ENV !== "production"
+    ? [
+        {
+          protocol: "https",
+          hostname: "localhost",
+        },
+      ]
+    : []),
+  {
+    protocol: "https",
+    hostname: "eaglegym.in",
+  },
+  {
+    protocol: "https",
+    hostname: "res.cloudinary.com",
+    ...(cloudinaryCloudName ? { pathname: `/${cloudinaryCloudName}/**` } : {}),
+  },
+  {
+    protocol: "https",
+    hostname: "images.unsplash.com",
+  },
+  {
+    protocol: "https",
+    hostname: "lh3.googleusercontent.com",
+  },
+  {
+    protocol: "https",
+    hostname: "avatars.githubusercontent.com",
+  },
+];
+
 const nextConfig = {
   // ═══════════════════════════════════════════════════════════════
   // 🦅 GymFlow SaaS — Next.js Configuration (ESM)
@@ -7,34 +41,9 @@ const nextConfig = {
   reactStrictMode: true,
   output: process.env.NEXT_OUTPUT_STANDALONE === "true" ? "standalone" : undefined,
 
-  // Image optimization - removed wildcard remote patterns for security
+  // Image optimization - tightened remotePatterns
   images: {
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "localhost",
-      },
-      {
-        protocol: "https",
-        hostname: "eaglegym.in",
-      },
-      {
-        protocol: "https",
-        hostname: "res.cloudinary.com",
-      },
-      {
-        protocol: "https",
-        hostname: "images.unsplash.com",
-      },
-      {
-        protocol: "https",
-        hostname: "lh3.googleusercontent.com",
-      },
-      {
-        protocol: "https",
-        hostname: "avatars.githubusercontent.com",
-      },
-    ],
+    remotePatterns,
     formats: ["image/webp", "image/avif"],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920],
     imageSizes: [16, 32, 48, 64, 96, 128, 256],
@@ -46,7 +55,7 @@ const nextConfig = {
     const posthogHost = process.env.NEXT_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com";
     const connectSrc = [
       "'self'",
-      "wss://*",
+      "wss://ws-*.pusher.com",
       "https://*.pusher.com",
       "https://*.sentry.io",
       "https://*.ingest.sentry.io",
@@ -102,7 +111,7 @@ const nextConfig = {
           },
           {
             key: "Content-Security-Policy",
-            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://images.unsplash.com https://res.cloudinary.com; connect-src ${connectSrc}; frame-src ${frameSrc}; media-src 'self'; object-src 'none'; base-uri 'self'; report-uri /api/csp-report;`,
+            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' blob: data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://images.unsplash.com https://res.cloudinary.com; connect-src ${connectSrc}; frame-src ${frameSrc}; frame-ancestors 'self'; form-action 'self'; media-src 'self'; object-src 'none'; base-uri 'self'; report-uri /api/csp-report;`,
           },
           {
             key: "Permissions-Policy",

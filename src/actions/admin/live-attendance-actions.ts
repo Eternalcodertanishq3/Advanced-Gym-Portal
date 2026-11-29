@@ -1,13 +1,20 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
-import { getBranchContext } from "@/lib/action-utils";
+import { getBranchContext, requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { subHours } from "date-fns";
 
 export async function getLiveAttendanceData() {
   try {
-    const { branchId, role, user } = await getBranchContext();
-    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+    ]);
+    const { branchId } = await getBranchContext();
+    const tenantFilter = ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {};
     const branchFilter = branchId ? { branchId } : {};
 
     const now = new Date();
@@ -23,50 +30,52 @@ export async function getLiveAttendanceData() {
       totalUniqueToday,
       completedStays,
       hourlyCounts,
-    ] = await Promise.all([
-      prisma.attendance.count({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          checkIn: { lte: now },
-          checkOut: null,
-          deletedAt: null,
-        },
-      }),
-      prisma.attendance.count({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          checkIn: { lte: oneHourAgo },
-          deletedAt: null,
-          OR: [{ checkOut: null }, { checkOut: { gte: oneHourAgo } }],
-        },
-      }),
-      prisma.attendance.findMany({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          deletedAt: null,
-        },
-        take: 10,
-        orderBy: { checkIn: "desc" },
-        include: {
-          user: {
-            select: {
-              firstName: true,
-              lastName: true,
-              avatar: true,
-              email: true,
-              member: {
-                select: {
-                  status: true,
-                  subscription: {
-                    select: {
-                      plan: {
-                        select: { name: true },
+    ] = await withTenantRLS(ctx.rlsScope, (tx) =>
+      Promise.all([
+        tx.attendance.count({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            checkIn: { lte: now },
+            checkOut: null,
+            deletedAt: null,
+          },
+        }),
+        tx.attendance.count({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            checkIn: { lte: oneHourAgo },
+            deletedAt: null,
+            OR: [{ checkOut: null }, { checkOut: { gte: oneHourAgo } }],
+          },
+        }),
+        tx.attendance.findMany({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            deletedAt: null,
+          },
+          take: 10,
+          orderBy: { checkIn: "desc" },
+          include: {
+            user: {
+              select: {
+                firstName: true,
+                lastName: true,
+                avatar: true,
+                email: true,
+                member: {
+                  select: {
+                    status: true,
+                    subscription: {
+                      select: {
+                        plan: {
+                          select: { name: true },
+                        },
                       },
                     },
                   },
@@ -74,38 +83,38 @@ export async function getLiveAttendanceData() {
               },
             },
           },
-        },
-      }),
-      prisma.attendance.count({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          deletedAt: null,
-        },
-      }),
-      prisma.attendance.findMany({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          checkOut: { not: null },
-          deletedAt: null,
-        },
-        select: { checkIn: true, checkOut: true },
-        take: 200,
-      }),
-      prisma.attendance.findMany({
-        where: {
-          ...tenantFilter,
-          ...branchFilter,
-          date: todayStart,
-          deletedAt: null,
-        },
-        select: { checkIn: true },
-        take: 500,
-      }),
-    ]);
+        }),
+        tx.attendance.count({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            deletedAt: null,
+          },
+        }),
+        tx.attendance.findMany({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            checkOut: { not: null },
+            deletedAt: null,
+          },
+          select: { checkIn: true, checkOut: true },
+          take: 200,
+        }),
+        tx.attendance.findMany({
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            date: todayStart,
+            deletedAt: null,
+          },
+          select: { checkIn: true },
+          take: 500,
+        }),
+      ]),
+    );
 
     // Real average stay duration from completed visits today
     let averageStayMinutes = 0;

@@ -1,9 +1,9 @@
 "use server";
 
-import { auth } from "@/auth";
+import { requireActionContext, verifyActiveSession } from "@/lib/action-utils";
 import prisma from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
-import { revalidatePath } from "next/cache";
+import { PasswordSchema } from "@/lib/validators";
 import bcrypt from "bcryptjs";
 
 /**
@@ -11,11 +11,19 @@ import bcrypt from "bcryptjs";
  */
 export async function updatePassword(data: { current: string; new: string }) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const liveUser = await verifyActiveSession();
+
+    const parsedNew = PasswordSchema.safeParse(data?.new);
+    if (!parsedNew.success) {
+      return { success: false, error: parsedNew.error.issues[0].message };
+    }
+    if (!data?.current || typeof data.current !== "string") {
+      return { success: false, error: "Current password is required" };
+    }
 
     const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
+      select: { id: true, password: true },
     });
 
     if (!user || !user.password) return { success: false, error: "User not found" };
@@ -23,9 +31,9 @@ export async function updatePassword(data: { current: string; new: string }) {
     const isValid = await bcrypt.compare(data.current, user.password);
     if (!isValid) return { success: false, error: "Incorrect current password" };
 
-    const hashedPassword = await bcrypt.hash(data.new, SECURITY.BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(parsedNew.data, SECURITY.BCRYPT_ROUNDS);
     await prisma.user.update({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
       data: { password: hashedPassword },
     });
 
@@ -41,12 +49,11 @@ export async function updatePassword(data: { current: string; new: string }) {
  */
 export async function updateNotificationPreferences(_prefs: any) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    await requireActionContext();
 
     // TODO: Implement persistence to a UserPreferences model or JSON field
     return { success: false, error: "Notification preferences are not yet implemented." };
-  } catch (error: unknown) {
+  } catch {
     return { success: false, error: "Failed to update preferences" };
   }
 }

@@ -1,5 +1,6 @@
 import { auth } from "@/auth";
 import { prisma, resolveTenantId } from "@/lib/prisma";
+import type { Role } from "@/lib/constants";
 import { LogAction } from "@prisma/client";
 import { headers } from "next/headers";
 import crypto from "crypto";
@@ -7,6 +8,86 @@ import crypto from "crypto";
 const globalForSigning = globalThis as unknown as {
   devFallbackHmacSecret?: string;
 };
+
+/**
+ * Extracts client IP cleanly, preferring platform-verified x-real-ip over x-forwarded-for.
+ */
+export function extractClientIp(headersLike: Pick<Headers, "get">): string {
+  const realIp = headersLike.get("x-real-ip");
+  if (realIp) {
+    const clean = realIp
+      .trim()
+      .replace(/[^a-zA-Z0-9.:_-]/g, "")
+      .slice(0, 64);
+    if (clean) return clean;
+  }
+  const forwarded = headersLike.get("x-forwarded-for");
+  if (forwarded) {
+    const hops = forwarded
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rightmost = hops[hops.length - 1];
+    if (rightmost) {
+      const clean = rightmost.replace(/[^a-zA-Z0-9.:_-]/g, "").slice(0, 64);
+      if (clean) return clean;
+    }
+  }
+  return "anonymous";
+}
+
+export async function getRequestClientIp(): Promise<string> {
+  try {
+    return extractClientIp(await headers());
+  } catch {
+    return "anonymous";
+  }
+}
+
+/**
+ * Reads a Request body up to maxBytes, protecting against Transfer-Encoding: chunked OOM DoS.
+ * Returns null if Content-Length or streamed bytes exceed maxBytes.
+ */
+export async function readBoundedBuffer(req: Request, maxBytes: number): Promise<Buffer | null> {
+  const contentLength = Number(req.headers.get("content-length") || "0");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return null;
+  }
+
+  if (!req.body) {
+    const ab = await req.arrayBuffer();
+    if (ab.byteLength > maxBytes) return null;
+    return Buffer.from(ab);
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel errors
+        }
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+
+  return Buffer.concat(chunks, total);
+}
+
+export async function readBoundedText(req: Request, maxBytes: number): Promise<string | null> {
+  const buf = await readBoundedBuffer(req, maxBytes);
+  return buf ? buf.toString("utf8") : null;
+}
 
 /**
  * Derives a purpose-scoped HMAC signing key from server secret material.
@@ -87,22 +168,6 @@ export async function verifyActiveSession() {
     throw new Error("Unauthorized: Authentication required.");
   }
 
-  // If impersonating, verify the original impersonator is still active and privileged
-  if (session.user.impersonatorId) {
-    const impersonator = await prisma.user.findUnique({
-      where: { id: session.user.impersonatorId },
-      select: { id: true, role: true, status: true, deletedAt: true, tenantId: true },
-    });
-    if (
-      !impersonator ||
-      impersonator.deletedAt ||
-      impersonator.status !== "ACTIVE" ||
-      (impersonator.role !== "SUPER_ADMIN" && impersonator.role !== "ADMIN")
-    ) {
-      throw new Error("Unauthorized: Impersonator session is no longer valid.");
-    }
-  }
-
   const liveUser = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: {
@@ -126,14 +191,83 @@ export async function verifyActiveSession() {
     throw new Error("Unauthorized: User account is inactive or has been suspended.");
   }
 
+  // If impersonating, verify the original impersonator is still active, privileged, and within tenant bounds
+  if (session.user.impersonatorId) {
+    const impersonator = await prisma.user.findUnique({
+      where: { id: session.user.impersonatorId },
+      select: { id: true, role: true, status: true, deletedAt: true, tenantId: true },
+    });
+    if (
+      !impersonator ||
+      impersonator.deletedAt ||
+      impersonator.status !== "ACTIVE" ||
+      (impersonator.role !== "SUPER_ADMIN" && impersonator.role !== "ADMIN")
+    ) {
+      throw new Error("Unauthorized: Impersonator session is no longer valid.");
+    }
+    if (impersonator.role === "ADMIN") {
+      if (
+        !impersonator.tenantId ||
+        liveUser.tenantId !== impersonator.tenantId ||
+        liveUser.role === "SUPER_ADMIN" ||
+        liveUser.role === "ADMIN"
+      ) {
+        throw new Error("Unauthorized: Impersonation scope violation.");
+      }
+    }
+  }
+
   // Super Admin can access even during tenant subscription hold
   if (liveUser.role !== "SUPER_ADMIN" && liveUser.tenant) {
-    if (!liveUser.tenant.isActive || liveUser.tenant.saasStatus === "SUSPENDED") {
-      throw new Error("Tenant subscription suspended. Please contact gym administrator.");
+    if (
+      !liveUser.tenant.isActive ||
+      liveUser.tenant.saasStatus === "SUSPENDED" ||
+      liveUser.tenant.saasStatus === "EXPIRED"
+    ) {
+      throw new Error("Tenant subscription inactive or suspended. Please contact administrator.");
     }
   }
 
   return liveUser;
+}
+
+export interface ActionContext {
+  user: Awaited<ReturnType<typeof verifyActiveSession>>;
+  userId: string;
+  role: Role;
+  tenantId: string | null;
+  branchId: string | null;
+  rlsScope: string;
+}
+
+/**
+ * Canonical guard for Server Actions & API routes.
+ * Verifies live user/tenant status, enforces optional role allowlist,
+ * rejects non-SUPER_ADMIN users missing tenantId, and never grants SUPER_ADMIN_BYPASS to non-SUPER_ADMIN.
+ */
+export async function requireActionContext(allowedRoles?: Role[]): Promise<ActionContext> {
+  const liveUser = await verifyActiveSession();
+  const role = liveUser.role as Role;
+
+  if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(role)) {
+    throw new Error("Forbidden: Insufficient permissions.");
+  }
+
+  if (role !== "SUPER_ADMIN" && !liveUser.tenantId) {
+    throw new Error("TENANT_CONTEXT_MISSING: Active tenant association is required.");
+  }
+
+  const rlsScope =
+    role === "SUPER_ADMIN" ? liveUser.tenantId || "SUPER_ADMIN_BYPASS" : liveUser.tenantId!;
+
+  return {
+    user: liveUser,
+    userId: liveUser.id,
+    role,
+    tenantId: liveUser.tenantId,
+    branchId: liveUser.branchId,
+    rlsScope,
+  };
 }
 
 /**
@@ -204,7 +338,7 @@ export async function recordAudit({
 }) {
   try {
     const headersList = await headers();
-    const ipAddress = headersList.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
+    const ipAddress = extractClientIp(headersList);
     const userAgent = headersList.get("user-agent") || "unknown";
     const resolvedTenantId = tenantId ?? (await resolveTenantId()) ?? null;
 

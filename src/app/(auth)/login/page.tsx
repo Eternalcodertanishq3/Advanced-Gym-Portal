@@ -78,7 +78,7 @@ const LoginPage = () => {
 
   const persistRememberedEmail = (normalizedEmail: string) => {
     try {
-      if (rememberMe) {
+      if (rememberMe && !window.location.pathname.startsWith("/kiosk")) {
         window.localStorage.setItem("gf_remembered_email", normalizedEmail);
       } else {
         window.localStorage.removeItem("gf_remembered_email");

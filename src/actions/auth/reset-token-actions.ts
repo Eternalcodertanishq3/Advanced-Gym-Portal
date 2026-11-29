@@ -3,13 +3,32 @@
 import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
 import { PasswordSchema } from "@/lib/validators";
+import { getRequestClientIp } from "@/lib/action-utils";
 import { NotificationService } from "@/lib/notification-service";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import { headers } from "next/headers";
 import { rateLimit } from "@/lib/rate-limit";
 import { z } from "zod";
 
 const emailSchema = z.string().email();
+
+async function getSafeAppBaseUrl(): Promise<string> {
+  const defaultAppUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  try {
+    const headersList = await headers();
+    const tenantSubdomain = headersList.get("x-tenant-subdomain");
+    if (tenantSubdomain && /^[a-z0-9-]+$/.test(tenantSubdomain)) {
+      const parsed = new URL(defaultAppUrl);
+      const rootDomain = process.env.ROOT_DOMAIN?.trim().toLowerCase() || parsed.hostname;
+      const port = parsed.port ? `:${parsed.port}` : "";
+      return `${parsed.protocol}//${tenantSubdomain}.${rootDomain}${port}`;
+    }
+  } catch {
+    // Ignore outside request context
+  }
+  return defaultAppUrl;
+}
 
 function hashToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -39,9 +58,13 @@ export async function requestPasswordReset(emailInput: string) {
     }
 
     const email = validated.data.trim().toLowerCase();
+    const clientIp = await getRequestClientIp();
 
-    const rl = await rateLimit(`pw_reset:${email}`, 3, 300);
-    if (!rl.success) {
+    const [ipEmailRl, emailRl] = await Promise.all([
+      rateLimit(`pw_reset:${email}:${clientIp}`, 3, 300, { failClosed: true }),
+      rateLimit(`pw_reset_email:${email}`, 10, 900, { failClosed: true }),
+    ]);
+    if (!ipEmailRl.success || !emailRl.success) {
       return { success: true }; // Don't reveal rate-limit to prevent enumeration
     }
 
@@ -64,7 +87,7 @@ export async function requestPasswordReset(emailInput: string) {
       },
     });
 
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+    const appUrl = await getSafeAppBaseUrl();
     const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
     const emailResult = await NotificationService.sendEmail({
@@ -109,7 +132,7 @@ export async function resetPasswordWithToken(token: string, newPasswordInput: st
 
     const parsedPassword = PasswordSchema.safeParse(newPasswordInput);
     if (!parsedPassword.success) {
-      return { success: false, error: parsedPassword.error.errors[0].message };
+      return { success: false, error: parsedPassword.error.issues[0].message };
     }
 
     const tokenHash = hashToken(token.trim());
@@ -119,6 +142,7 @@ export async function resetPasswordWithToken(token: string, newPasswordInput: st
         passwordResetExpires: {
           gt: new Date(),
         },
+        status: "ACTIVE",
         deletedAt: null,
       },
     });
@@ -134,6 +158,8 @@ export async function resetPasswordWithToken(token: string, newPasswordInput: st
         id: user.id,
         passwordResetToken: tokenHash,
         passwordResetExpires: { gt: new Date() },
+        status: "ACTIVE",
+        deletedAt: null,
       },
       data: {
         password: hashedPassword,
@@ -165,14 +191,18 @@ export async function sendEmailVerification(emailInput: string) {
     }
 
     const email = validated.data.trim().toLowerCase();
-    const rl = await rateLimit(`email_verify:${email}`, 3, 300);
-    if (!rl.success) {
+    const clientIp = await getRequestClientIp();
+    const [ipEmailRl, emailRl] = await Promise.all([
+      rateLimit(`email_verify:${email}:${clientIp}`, 3, 300, { failClosed: true }),
+      rateLimit(`email_verify_email:${email}`, 10, 900, { failClosed: true }),
+    ]);
+    if (!ipEmailRl.success || !emailRl.success) {
       return { success: true }; // Prevent enumeration
     }
 
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user || user.deletedAt || user.emailVerified) {
+    if (!user || user.deletedAt || user.status !== "ACTIVE" || user.emailVerified) {
       return { success: true }; // Prevent user enumeration
     }
 
@@ -186,7 +216,7 @@ export async function sendEmailVerification(emailInput: string) {
       },
     });
 
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+    const appUrl = await getSafeAppBaseUrl();
     const verificationUrl = `${appUrl}/verify-email?token=${encodeURIComponent(rawToken)}`;
 
     const emailResult = await NotificationService.sendEmail({

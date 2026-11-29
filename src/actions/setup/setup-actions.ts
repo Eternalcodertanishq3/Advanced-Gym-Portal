@@ -3,7 +3,10 @@
 import prisma from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
 import { EmailSchema, NameSchema, PasswordSchema } from "@/lib/validators";
+import { getRequestClientIp } from "@/lib/action-utils";
+import { rateLimit } from "@/lib/rate-limit";
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
@@ -12,6 +15,7 @@ const SetupSuperAdminSchema = z.object({
   lastName: NameSchema,
   email: EmailSchema,
   password: PasswordSchema,
+  setupToken: z.string().optional(),
 });
 
 /**
@@ -33,7 +37,24 @@ export async function isSetupRequired() {
  */
 export async function createInitialSuperAdmin(rawData: unknown) {
   try {
+    const clientIp = await getRequestClientIp();
+    const rl = await rateLimit(`setup:init:${clientIp}`, 5, 300, { failClosed: true });
+    if (!rl.success) {
+      return { success: false, error: "Too many setup attempts. Please wait and retry." };
+    }
+
     const data = SetupSuperAdminSchema.parse(rawData);
+
+    const configuredToken = process.env.SETUP_TOKEN;
+    if (configuredToken) {
+      const provided = data.setupToken || "";
+      const bufA = Buffer.from(provided, "utf8");
+      const bufB = Buffer.from(configuredToken, "utf8");
+      if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+        return { success: false, error: "Invalid setup authorization token." };
+      }
+    }
+
     const normalizedEmail = data.email.trim().toLowerCase();
     const hashedPassword = await bcrypt.hash(data.password, SECURITY.BCRYPT_ROUNDS);
 
@@ -41,7 +62,7 @@ export async function createInitialSuperAdmin(rawData: unknown) {
       async (tx) => {
         const exists = await tx.superAdmin.count();
         if (exists > 0) {
-          throw new Error("System already has a Super Admin.");
+          throw new Error("ALREADY_INITIALIZED");
         }
 
         return tx.user.create({
@@ -74,13 +95,14 @@ export async function createInitialSuperAdmin(rawData: unknown) {
   } catch (error: unknown) {
     console.error("Setup failed:", error);
     if (error instanceof z.ZodError) {
-      return { success: false, error: error.errors[0].message };
+      return { success: false, error: error.issues[0].message };
+    }
+    if (error instanceof Error && error.message === "ALREADY_INITIALIZED") {
+      return { success: false, error: "System already has a Super Admin." };
     }
     return {
       success: false,
-      error:
-        (error instanceof Error ? error.message : String(error)) ||
-        "Failed to create master account",
+      error: "Failed to create master account",
     };
   }
 }

@@ -35,7 +35,7 @@ export default function Error({
           <RefreshCcw className="mr-2 h-4 w-4" />
           Try again
         </Button>
-        <Button asChild className="bg-gold-500 hover:bg-gold-600 text-black">
+        <Button asChild className="bg-gold-500 text-black hover:bg-gold-600">
           <Link href="/">
             <Home className="mr-2 h-4 w-4" />
             Back to Home

@@ -6,15 +6,46 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { updatePassword } from "@/actions/member/profile-actions";
 import { requestAccountDeletion } from "@/actions/dashboard/profile-actions";
+import { exportMemberData } from "@/actions/admin/gdpr-actions";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
 
-export function SecuritySettings() {
+export function SecuritySettings({ memberId }: { memberId?: string }) {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({ current: "", new: "", confirm: "" });
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportMyData = async () => {
+    if (!memberId) {
+      toast.error("Member profile not available for export");
+      return;
+    }
+    setIsExporting(true);
+    try {
+      const res = await exportMemberData(memberId);
+      if (!res.success || !res.data) {
+        toast.error(res.error || "Failed to export your data");
+        return;
+      }
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `eaglegym-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success("Your personal data export has been downloaded");
+    } catch {
+      toast.error("Failed to export data");
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const handleRequestDeletion = async () => {
     if (
@@ -175,12 +206,13 @@ export function SecuritySettings() {
             <div className="flex flex-col gap-4 sm:flex-row">
               <Button
                 type="button"
-                onClick={() => (window.location.href = "/api/export")}
+                disabled={isExporting || !memberId}
+                onClick={handleExportMyData}
                 variant="outline"
                 className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border-border/50 text-xs font-bold uppercase tracking-wider hover:bg-surface-sunken"
               >
                 <FileSpreadsheet className="h-4 w-4" />
-                Export My Data (CSV)
+                {isExporting ? "Exporting..." : "Export My Data (JSON)"}
               </Button>
 
               <Button

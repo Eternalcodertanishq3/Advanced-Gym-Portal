@@ -24,6 +24,7 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
+  persistedAt: number | null;
 
   // Actions
   setUser: (user: AuthUser | null) => void;
@@ -35,6 +36,8 @@ interface AuthState {
   clearError: () => void;
 }
 
+const AUTH_STORE_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({
@@ -43,12 +46,14 @@ export const useAuthStore = create<AuthState>()(
       isAuthenticated: false,
       isLoading: false,
       error: null,
+      persistedAt: null,
 
       // Actions
       setUser: (user) =>
         set({
           user,
           isAuthenticated: !!user,
+          persistedAt: user ? Date.now() : null,
           error: null,
         }),
 
@@ -60,6 +65,7 @@ export const useAuthStore = create<AuthState>()(
         set({
           user,
           isAuthenticated: true,
+          persistedAt: Date.now(),
           isLoading: false,
           error: null,
         }),
@@ -74,9 +80,18 @@ export const useAuthStore = create<AuthState>()(
         } catch {
           // Ignore if stores unavailable
         }
+        if (typeof window !== "undefined") {
+          try {
+            window.localStorage.removeItem("gf_remembered_email");
+            window.localStorage.removeItem("members-search-presets");
+          } catch {
+            // Ignore storage access errors
+          }
+        }
         set({
           user: null,
           isAuthenticated: false,
+          persistedAt: null,
           isLoading: false,
           error: null,
         });
@@ -92,9 +107,25 @@ export const useAuthStore = create<AuthState>()(
     {
       name: "eagle-gym-auth",
       partialize: (state) => ({
-        user: state.user,
+        user: state.user
+          ? {
+              id: state.user.id,
+              firstName: state.user.firstName,
+              lastName: state.user.lastName,
+              name: state.user.name,
+              role: state.user.role,
+              status: state.user.status,
+              avatar: state.user.avatar,
+            }
+          : null,
         isAuthenticated: state.isAuthenticated,
+        persistedAt: state.persistedAt,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (state && state.persistedAt && Date.now() - state.persistedAt > AUTH_STORE_TTL_MS) {
+          state.logout();
+        }
+      },
     },
   ),
 );

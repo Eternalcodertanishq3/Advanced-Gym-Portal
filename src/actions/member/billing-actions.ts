@@ -1,12 +1,13 @@
 "use server";
 
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
 import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { razorpay } from "@/lib/razorpay";
 import crypto from "crypto";
 import { serializeData } from "@/lib/utils";
 import { triggerRealtimeEvent } from "@/lib/pusher-server";
+import { withTenantRLS } from "@/lib/rls";
 
 // ═══════════════════════════════════════════════════════════════
 // 🦅 GymFlow SaaS — Member Billing and Payment Actions
@@ -47,21 +48,22 @@ function checkRenewalEligibility(subscription: { status: string; endDate: Date }
  */
 export async function getBillingInfo() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        subscription: {
-          include: { plan: true },
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          subscription: {
+            include: { plan: true },
+          },
+          payments: {
+            orderBy: { createdAt: "desc" },
+            take: 10,
+          },
         },
-        payments: {
-          orderBy: { createdAt: "desc" },
-          take: 10,
-        },
-      },
-    });
+      }),
+    );
 
     if (!member) return { success: false, error: "Member not found" };
 
@@ -103,16 +105,30 @@ export async function getBillingInfo() {
  */
 export async function createCheckoutSession(planId: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    if (!keyId || !keySecret) {
+      return { success: false, error: "Payment gateway is not configured." };
+    }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        user: { select: { tenantId: true } },
-        subscription: { select: { status: true, endDate: true } },
-      },
-    });
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          user: {
+            select: {
+              tenantId: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+              phone: true,
+            },
+          },
+          subscription: { select: { status: true, endDate: true } },
+        },
+      }),
+    );
 
     if (!member) return { success: false, error: "Member profile not found" };
 
@@ -121,14 +137,16 @@ export async function createCheckoutSession(planId: string) {
       return { success: false, error: eligibility.error };
     }
 
-    const plan = await prisma.plan.findUnique({
-      where: { id: planId },
-    });
+    const plan = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.plan.findUnique({
+        where: { id: planId },
+      }),
+    );
 
     if (!plan || !plan.isActive) return { success: false, error: "Plan not found or inactive" };
 
-    const memberTenantId = session.user.tenantId || member.user.tenantId;
-    if (memberTenantId && plan.tenantId && plan.tenantId !== memberTenantId) {
+    const memberTenantId = ctx.tenantId!;
+    if (plan.tenantId && plan.tenantId !== memberTenantId) {
       return { success: false, error: "Forbidden: Plan does not belong to your gym" };
     }
 
@@ -141,15 +159,10 @@ export async function createCheckoutSession(planId: string) {
       notes: {
         memberId: member.id,
         planId: plan.id,
-        userId: session.user.id,
-        tenantId: memberTenantId || plan.tenantId || "",
+        userId: ctx.userId,
+        tenantId: memberTenantId,
       },
     });
-
-    const keyId = process.env.RAZORPAY_KEY_ID;
-    if (!keyId && process.env.NODE_ENV === "production") {
-      throw new Error("CRITICAL: RAZORPAY_KEY_ID is missing in production!");
-    }
 
     return {
       success: true,
@@ -157,13 +170,13 @@ export async function createCheckoutSession(planId: string) {
         orderId: order.id,
         amount: order.amount,
         currency: order.currency,
-        key: keyId || "mock_key_id",
+        key: keyId,
         name: plan.name,
         description: plan.description || `Subscription: ${plan.name}`,
         member: {
-          name: session.user.name || `${session.user.firstName} ${session.user.lastName}`,
-          email: session.user.email,
-          phone: (session.user as any).phone || "",
+          name: `${member.user.firstName} ${member.user.lastName}`.trim(),
+          email: member.user.email,
+          phone: member.user.phone || "",
         },
       },
     };
@@ -171,15 +184,13 @@ export async function createCheckoutSession(planId: string) {
     console.error("Razorpay order creation failed:", error);
     return {
       success: false,
-      error:
-        (error instanceof Error ? error.message : String(error)) ||
-        "Failed to initiate checkout session",
+      error: "Failed to initiate checkout session",
     };
   }
 }
 
 /**
- * Verifies the Razorpay payment signature AND binds the order's server-side notes/amount
+ * Verifies the Razorpay payment signature AND binds the order's server-side notes/amount/capture status
  * inside an atomic transaction to prevent plan-swap exploits and webhook/callback races.
  */
 export async function verifyPaymentSignature(data: {
@@ -189,16 +200,31 @@ export async function verifyPaymentSignature(data: {
   planId: string;
 }) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const secret = process.env.RAZORPAY_KEY_SECRET;
+    if (!keyId || !secret) {
+      return { success: false, error: "Payment gateway is not configured." };
+    }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        user: { select: { tenantId: true, branchId: true } },
-        subscription: { select: { status: true, endDate: true } },
-      },
-    });
+    if (
+      !data.razorpay_payment_id ||
+      !data.razorpay_order_id ||
+      !data.razorpay_signature ||
+      !data.planId
+    ) {
+      return { success: false, error: "Missing payment verification fields." };
+    }
+
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          user: { select: { tenantId: true, branchId: true } },
+          subscription: { select: { status: true, endDate: true } },
+        },
+      }),
+    );
 
     if (!member) return { success: false, error: "Member profile not found" };
 
@@ -207,14 +233,9 @@ export async function verifyPaymentSignature(data: {
       return { success: false, error: eligibility.error };
     }
 
-    const secret = process.env.RAZORPAY_KEY_SECRET;
-    if (!secret && process.env.NODE_ENV === "production") {
-      throw new Error("CRITICAL: RAZORPAY_KEY_SECRET is missing in production!");
-    }
-
-    // 1. Verify HMAC-SHA256 signature
+    // 1. Verify HMAC-SHA256 signature (fail closed without any fallback secret)
     const generatedSignature = crypto
-      .createHmac("sha256", secret || "mock_key_secret")
+      .createHmac("sha256", secret)
       .update(`${data.razorpay_order_id}|${data.razorpay_payment_id}`)
       .digest("hex");
 
@@ -222,40 +243,48 @@ export async function verifyPaymentSignature(data: {
       return { success: false, error: "Payment verification failed. Invalid signature." };
     }
 
-    // 2. Bind order notes & paid amount from Razorpay Order API when live credentials are configured
-    let verifiedPlanId = data.planId;
-    if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
-      const order = await razorpay.orders.fetch(data.razorpay_order_id);
-      const notes = (order?.notes || {}) as Record<string, string>;
-      if (notes.memberId && notes.memberId !== member.id) {
-        return { success: false, error: "Payment order does not belong to this member." };
-      }
-      if (notes.planId) {
-        if (notes.planId !== data.planId) {
-          return { success: false, error: "Plan mismatch against payment order." };
-        }
-        verifiedPlanId = notes.planId;
-      }
-      const planForCheck = await prisma.plan.findUnique({ where: { id: verifiedPlanId } });
-      if (!planForCheck) return { success: false, error: "Plan not found" };
-      const expectedPaise = Math.round(Number(planForCheck.price) * 100);
-      if (Number(order.amount) !== expectedPaise) {
-        return { success: false, error: "Payment amount mismatch." };
-      }
+    // 2. Fetch order and payment from Razorpay to verify ownership, plan, amount, and captured status
+    const [order, rzpPayment] = await Promise.all([
+      razorpay.orders.fetch(data.razorpay_order_id),
+      razorpay.payments.fetch(data.razorpay_payment_id),
+    ]);
+
+    const notes = (order?.notes || {}) as Record<string, string>;
+    if (!notes.memberId || notes.memberId !== member.id) {
+      return { success: false, error: "Payment order does not belong to this member." };
+    }
+    if (notes.tenantId && notes.tenantId !== ctx.tenantId) {
+      return { success: false, error: "Payment order tenant mismatch." };
+    }
+    if (!notes.planId || notes.planId !== data.planId) {
+      return { success: false, error: "Plan mismatch against payment order." };
     }
 
-    const plan = await prisma.plan.findUnique({
-      where: { id: verifiedPlanId },
-    });
+    if (rzpPayment.order_id !== data.razorpay_order_id) {
+      return { success: false, error: "Payment does not belong to this order." };
+    }
+    if (rzpPayment.status !== "captured") {
+      return { success: false, error: "Payment has not been captured yet." };
+    }
+
+    const verifiedPlanId = notes.planId;
+    const plan = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.plan.findUnique({
+        where: { id: verifiedPlanId },
+      }),
+    );
 
     if (!plan || !plan.isActive) return { success: false, error: "Plan not found" };
 
-    const tenantId = session.user.tenantId || member.user.tenantId || plan.tenantId || null;
-    if (tenantId && plan.tenantId && plan.tenantId !== tenantId) {
+    const tenantId = ctx.tenantId!;
+    if (plan.tenantId && plan.tenantId !== tenantId) {
       return { success: false, error: "Forbidden: Cross-tenant plan activation denied" };
     }
 
-    const { withTenantRLS } = await import("@/lib/rls");
+    const expectedPaise = Math.round(Number(plan.price) * 100);
+    if (Number(order.amount) !== expectedPaise || Number(rzpPayment.amount) !== expectedPaise) {
+      return { success: false, error: "Payment amount mismatch." };
+    }
 
     let txOutcome: {
       alreadyProcessed: boolean;
@@ -263,10 +292,13 @@ export async function verifyPaymentSignature(data: {
     };
 
     try {
-      txOutcome = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
-        // Atomic idempotency check inside transaction
+      txOutcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+        // Lock member row to prevent webhook/callback concurrent endDate extension
+        await tx.$queryRaw`SELECT id FROM members WHERE id = ${member.id} AND "tenantId" = ${tenantId} FOR UPDATE`;
+
+        // Atomic idempotency check inside transaction (only short-circuit settled payments)
         const existingPayment = await tx.payment.findFirst({
-          where: { transactionId: data.razorpay_payment_id },
+          where: { transactionId: data.razorpay_payment_id, status: "COMPLETED" },
         });
         if (existingPayment) {
           return { alreadyProcessed: true };
@@ -303,7 +335,7 @@ export async function verifyPaymentSignature(data: {
             endDate,
             amount: plan.price,
             status: "ACTIVE",
-            branchId: member.user.branchId || session.user.branchId || null,
+            branchId: member.user.branchId || ctx.branchId || null,
             tenantId,
           },
         });
@@ -319,7 +351,7 @@ export async function verifyPaymentSignature(data: {
             receiptNo: `REC-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
             transactionId: data.razorpay_payment_id,
             subscriptionId: sub.id,
-            branchId: member.user.branchId || session.user.branchId || null,
+            branchId: member.user.branchId || ctx.branchId || null,
             tenantId,
           },
         });
@@ -342,11 +374,11 @@ export async function verifyPaymentSignature(data: {
       return { success: true, message: "Payment already processed", alreadyProcessed: true };
     }
 
-    await triggerRealtimeEvent(`private-user-${session.user.id}`, "payment:updated", {
+    await triggerRealtimeEvent(`private-user-${ctx.userId}`, "payment:updated", {
       paymentId: txOutcome.result?.payment.id,
       status: "COMPLETED",
     });
-    await triggerRealtimeEvent(`private-user-${session.user.id}`, "notification", {
+    await triggerRealtimeEvent(`private-user-${ctx.userId}`, "notification", {
       id: `pay-${txOutcome.result?.payment.id}`,
       title: "Subscription Activated",
       body: `Your ${plan.name} plan is now active.`,
@@ -366,8 +398,7 @@ export async function verifyPaymentSignature(data: {
     console.error("Signature verification failed:", error);
     return {
       success: false,
-      error:
-        (error instanceof Error ? error.message : String(error)) || "Signature verification failed",
+      error: "Signature verification failed",
     };
   }
 }
@@ -377,8 +408,7 @@ export async function verifyPaymentSignature(data: {
  */
 export async function setDefaultPaymentMethod(_pmId: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    await requireActionContext(["MEMBER"]);
 
     return { success: false, error: "Payment method management is not yet implemented." };
   } catch {

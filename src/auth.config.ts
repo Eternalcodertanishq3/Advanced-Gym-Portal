@@ -63,6 +63,7 @@ export const authConfig = {
         token.tenantId = user.tenantId ?? null;
         token.branchId = user.branchId ?? null;
         token.passwordResetRequired = user.passwordResetRequired;
+        token.passwordStamp = user.passwordStamp ?? null;
       }
       return token;
     },

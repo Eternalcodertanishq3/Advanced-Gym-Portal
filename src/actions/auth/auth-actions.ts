@@ -77,7 +77,7 @@ export async function updateUserProfile(
     return { success: true, data: user };
   } catch (error: unknown) {
     if (error instanceof z.ZodError) {
-      return { success: false, error: error.errors[0].message };
+      return { success: false, error: error.issues[0].message };
     }
     return { success: false, error: "Failed to update profile" };
   }

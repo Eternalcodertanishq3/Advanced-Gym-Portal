@@ -1,5 +1,5 @@
 import { getMemberById, getTrainersList } from "@/actions/admin/member-management-actions";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { formatCurrency, formatDate, getInitials, getAvatarColor, cn } from "@/lib/utils";
@@ -29,7 +29,13 @@ export default async function MemberDetailPage({
   const resolvedParams = await Promise.resolve(params);
   const { id } = resolvedParams;
   const session = await auth();
-  const tenantFilter = session?.user?.tenantId ? { tenantId: session.user.tenantId } : {};
+  if (
+    !session?.user ||
+    !["ADMIN", "MANAGER", "RECEPTIONIST", "SUPER_ADMIN"].includes(session.user.role)
+  ) {
+    redirect("/login");
+  }
+  const tenantFilter = session.user.tenantId ? { tenantId: session.user.tenantId } : {};
 
   const [res, trainersRes, rawPlans] = await Promise.all([
     getMemberById(id),

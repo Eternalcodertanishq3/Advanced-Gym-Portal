@@ -3,7 +3,7 @@
 import { prisma as db } from "@/lib/prisma";
 import { Role, UserStatus, MemberStatus, Gender } from "@prisma/client";
 import bcrypt from "bcryptjs";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
 import { SECURITY } from "@/lib/constants";
 import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
@@ -25,30 +25,21 @@ export type ImportMemberData = {
 const BATCH_SIZE = 100;
 
 export async function bulkImportMembers(data: ImportMemberData[], branchId: string) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId;
 
     if (branchId) {
-      const branch = await db.branch.findUnique({
-        where: { id: branchId },
-        select: { id: true, tenantId: true },
-      });
+      const branch = await withTenantRLS(ctx.rlsScope, (tx) =>
+        tx.branch.findUnique({
+          where: { id: branchId },
+          select: { id: true, tenantId: true },
+        }),
+      );
       if (!branch) {
         return { success: false, error: "Selected branch not found" };
       }
-      if (
-        session.user.role !== "SUPER_ADMIN" &&
-        tenantId &&
-        branch.tenantId &&
-        branch.tenantId !== tenantId
-      ) {
+      if (ctx.role !== "SUPER_ADMIN" && branch.tenantId !== tenantId) {
         return { success: false, error: "Forbidden: Branch does not belong to your gym" };
       }
     }
@@ -74,7 +65,7 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
         .filter(Boolean) as string[];
       const candidatePhones = batch.map((r) => r.phone?.trim()).filter(Boolean) as string[];
 
-      await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+      await withTenantRLS(ctx.rlsScope, async (tx) => {
         const existingUsers = await tx.user.findMany({
           where: {
             OR: [
@@ -168,7 +159,7 @@ export async function bulkImportMembers(data: ImportMemberData[], branchId: stri
     try {
       await db.auditLog.create({
         data: {
-          userId: session.user.id,
+          userId: ctx.userId,
           tenantId,
           action: "IMPORT",
           entityType: "MEMBER_BATCH",

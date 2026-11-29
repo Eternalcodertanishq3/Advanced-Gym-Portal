@@ -2,7 +2,7 @@
 
 import prisma, { resolveTenantId } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { recordAudit } from "@/lib/action-utils";
+import { recordAudit, requireActionContext, verifyActiveSession } from "@/lib/action-utils";
 import { ensurePermission } from "@/lib/permissions";
 import { auth } from "@/auth";
 
@@ -22,20 +22,35 @@ const PUBLIC_CONFIG_KEYS = new Set([
   "logo",
 ]);
 
-export async function getSystemConfig(): Promise<{
+export async function getSystemConfig(options?: { publicOnly?: boolean }): Promise<{
   success: boolean;
   config: Record<string, any>;
   error?: string;
 }> {
   try {
+    const publicOnly = options?.publicOnly === true;
     const session = await auth();
-    const isAdmin = session?.user?.role === "SUPER_ADMIN" || session?.user?.role === "ADMIN";
-    const tenantId = session?.user?.tenantId || (await resolveTenantId()) || null;
+    let isAdmin = false;
+    let verifiedTenantId: string | null = null;
+
+    if (!publicOnly && session?.user?.id) {
+      try {
+        const liveUser = await verifyActiveSession();
+        isAdmin = liveUser.role === "SUPER_ADMIN" || liveUser.role === "ADMIN";
+        verifiedTenantId = liveUser.tenantId;
+      } catch {
+        isAdmin = false;
+      }
+    }
+
+    const tenantId = publicOnly
+      ? (await resolveTenantId()) || null
+      : verifiedTenantId || session?.user?.tenantId || (await resolveTenantId()) || null;
 
     const settings = await prisma.gymSetting.findMany({
       where: {
         ...(tenantId ? { tenantId } : { tenantId: null }),
-        ...(!isAdmin ? { key: { in: Array.from(PUBLIC_CONFIG_KEYS) } } : {}),
+        ...(publicOnly || !isAdmin ? { key: { in: Array.from(PUBLIC_CONFIG_KEYS) } } : {}),
       },
     });
 
@@ -53,9 +68,20 @@ export async function getSystemConfig(): Promise<{
 
 export async function updateSystemConfig(data: Record<string, any>) {
   try {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { success: false, error: "Invalid configuration payload" };
+    }
+
+    const ctx = await requireActionContext(["SUPER_ADMIN", "ADMIN"]);
+    if (ctx.role !== "SUPER_ADMIN") {
+      return { success: false, error: "Unauthorized: Super Admin access required" };
+    }
     const user = await ensurePermission("manage:system");
     const updatedBy = user.id;
-    const tenantId = (await resolveTenantId()) || null;
+    const tenantId = ctx.tenantId ?? (await resolveTenantId()) ?? null;
+    if (!tenantId && ctx.role !== "SUPER_ADMIN") {
+      return { success: false, error: "Tenant context required" };
+    }
 
     const oldSettings = await prisma.gymSetting.findMany({
       where: { key: { in: Object.keys(data) }, tenantId },
@@ -83,6 +109,7 @@ export async function updateSystemConfig(data: Record<string, any>) {
 
     await recordAudit({
       userId: user.id,
+      tenantId,
       action: "UPDATE",
       entityType: "SYSTEM_CONFIG",
       entityId: tenantId || "GLOBAL",

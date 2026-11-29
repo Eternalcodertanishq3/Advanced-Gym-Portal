@@ -79,13 +79,24 @@ export const NotificationService = {
       }
     }
 
-    // 3. Fallback: Log email details to console to prevent hard failures in local dev
+    // 3. Fail closed in production when no email provider is configured; redact HTML in non-prod logs
+    if (process.env.NODE_ENV === "production") {
+      console.error(
+        "CRITICAL: No email provider (RESEND_API_KEY or SMTP_HOST) configured in production.",
+        {
+          to,
+          subject,
+        },
+      );
+      return { success: false, error: "Email delivery service is not configured" };
+    }
+
     console.warn(
       `🦅 GymFlow Email Log (No Email Providers Configured):\n` +
         `From: ${fromAddress}\n` +
         `To: ${to}\n` +
         `Subject: ${subject}\n` +
-        `Body: ${html.slice(0, 200)}...\n`,
+        `Body: [REDACTED length=${html.length}]\n`,
     );
     return { success: true, data: { provider: "STUB_CONSOLE" } };
   },
@@ -117,6 +128,7 @@ export const NotificationService = {
             From: fromNumber,
             Body: message,
           }).toString(),
+          signal: AbortSignal.timeout(10000),
         },
       );
 

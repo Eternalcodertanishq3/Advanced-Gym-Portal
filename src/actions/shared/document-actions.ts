@@ -1,79 +1,78 @@
 "use server";
 
-import { auth } from "@/auth";
-import { prisma } from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 
 const STAFF_DOC_ROLES = new Set(["SUPER_ADMIN", "ADMIN", "MANAGER", "RECEPTIONIST"]);
 
 export async function getUserDocuments(memberId: string) {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const member = await prisma.member.findUnique({
-      where: { id: memberId },
-      include: { user: { select: { tenantId: true } } },
+    const ctx = await requireActionContext();
+
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findUnique({
+        where: { id: memberId },
+        include: { user: { select: { tenantId: true } } },
+      });
+
+      if (!member) {
+        return { error: "Member not found" as const };
+      }
+
+      const isOwner = member.userId === ctx.userId;
+      const isStaff = STAFF_DOC_ROLES.has(ctx.role);
+
+      if (!isOwner && !isStaff) {
+        return { error: "Forbidden" as const };
+      }
+
+      if (
+        ctx.role !== "SUPER_ADMIN" &&
+        member.tenantId !== ctx.tenantId &&
+        member.user.tenantId !== ctx.tenantId
+      ) {
+        return { error: "Forbidden: Cross-tenant access denied" as const };
+      }
+
+      const documents = await tx.document.findMany({
+        where: { memberId, deletedAt: null },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      return { documents };
     });
 
-    if (!member) {
-      return { success: false, error: "Member not found" };
-    }
-
-    const isOwner = member.userId === session.user.id;
-    const isStaff = STAFF_DOC_ROLES.has(session.user.role);
-
-    if (!isOwner && !isStaff) {
-      return { success: false, error: "Forbidden" };
-    }
-
-    if (
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.tenantId &&
-      member.user.tenantId &&
-      member.user.tenantId !== session.user.tenantId
-    ) {
-      return { success: false, error: "Forbidden: Cross-tenant access denied" };
-    }
-
-    const documents = await prisma.document.findMany({
-      where: { memberId, deletedAt: null },
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
-    return { success: true, data: documents };
+    if ("error" in outcome) return { success: false, error: outcome.error };
+    return { success: true, data: outcome.documents };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
 export async function getAllDocuments() {
-  const session = await auth();
-  if (!session?.user?.id || !STAFF_DOC_ROLES.has(session.user.role)) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext(["SUPER_ADMIN", "ADMIN", "MANAGER", "RECEPTIONIST"]);
+
     const where: any = { deletedAt: null };
-    if (session.user.role !== "SUPER_ADMIN") {
-      if (!session.user.tenantId) {
-        return { success: false, error: "Tenant context required" };
-      }
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
 
-    const documents = await prisma.document.findMany({
-      where,
-      include: {
-        member: {
-          include: {
-            user: { select: { firstName: true, lastName: true, email: true } },
+    const documents = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.document.findMany({
+        where,
+        include: {
+          member: {
+            include: {
+              user: { select: { firstName: true, lastName: true, email: true } },
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    });
+        orderBy: { createdAt: "desc" },
+        take: 200,
+      }),
+    );
     return { success: true, data: documents };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -81,40 +80,39 @@ export async function getAllDocuments() {
 }
 
 export async function deleteDocument(id: string) {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const doc = await prisma.document.findFirst({
-      where: { id, deletedAt: null },
-      include: { member: { include: { user: { select: { id: true, tenantId: true } } } } },
+    const ctx = await requireActionContext();
+
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const doc = await tx.document.findFirst({
+        where: { id, deletedAt: null },
+        include: { member: { include: { user: { select: { id: true, tenantId: true } } } } },
+      });
+
+      if (!doc) {
+        return { error: "Document not found" as const };
+      }
+
+      const isOwner = doc.member.user.id === ctx.userId;
+      const isAdmin = ctx.role === "ADMIN" || ctx.role === "SUPER_ADMIN";
+
+      if (!isOwner && !isAdmin) {
+        return { error: "Forbidden" as const };
+      }
+
+      if (ctx.role !== "SUPER_ADMIN" && doc.tenantId !== ctx.tenantId) {
+        return { error: "Forbidden: Cross-tenant access denied" as const };
+      }
+
+      await tx.document.update({
+        where: { id: doc.id },
+        data: { deletedAt: new Date() },
+      });
+
+      return { ok: true as const };
     });
 
-    if (!doc) {
-      return { success: false, error: "Document not found" };
-    }
-
-    const isOwner = doc.member.user.id === session.user.id;
-    const isAdmin = session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN";
-
-    if (!isOwner && !isAdmin) {
-      return { success: false, error: "Forbidden" };
-    }
-
-    if (
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.tenantId &&
-      doc.tenantId &&
-      doc.tenantId !== session.user.tenantId
-    ) {
-      return { success: false, error: "Forbidden: Cross-tenant access denied" };
-    }
-
-    await prisma.document.update({
-      where: { id: doc.id },
-      data: { deletedAt: new Date() },
-    });
+    if ("error" in outcome) return { success: false, error: outcome.error };
 
     revalidatePath("/admin/documents");
     return { success: true };

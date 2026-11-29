@@ -5,7 +5,7 @@ import { LandingClient } from "./landing-client";
 
 export default async function LandingPage() {
   const [configRes, plansRes, testimonialsRes] = await Promise.all([
-    getSystemConfig(),
+    getSystemConfig({ publicOnly: true }),
     getPlans(),
     getApprovedTestimonials(),
   ]);

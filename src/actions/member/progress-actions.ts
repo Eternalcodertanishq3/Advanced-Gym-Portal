@@ -1,12 +1,13 @@
 "use server";
 
-import prisma from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import crypto from "crypto";
 import { serializeData } from "@/lib/utils";
+import { z } from "zod";
 
 const ALLOWED_IMAGE_MIME: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -15,19 +16,40 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
 };
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
+const optionalPositiveMetric = (max = 1000) =>
+  z.number().finite().min(0).max(max).optional().nullable();
+
+const AddMeasurementSchema = z.object({
+  weight: optionalPositiveMetric(500),
+  height: optionalPositiveMetric(300),
+  bodyFat: optionalPositiveMetric(100),
+  chest: optionalPositiveMetric(300),
+  waist: optionalPositiveMetric(300),
+  hips: optionalPositiveMetric(300),
+  biceps: optionalPositiveMetric(150),
+  thighs: optionalPositiveMetric(200),
+  shoulders: optionalPositiveMetric(300),
+  forearms: optionalPositiveMetric(150),
+  calves: optionalPositiveMetric(150),
+  neck: optionalPositiveMetric(150),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+
+const GoalValueSchema = z.number().finite().min(0).max(100000);
+
 /**
  * Adds a new progress photo.
  */
 export async function addProgressPhoto(formData: FormData) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      }),
+    );
 
     if (!member) {
       return { success: false, error: "Member profile not found" };
@@ -36,7 +58,15 @@ export async function addProgressPhoto(formData: FormData) {
     const file = formData.get("file") as File | null;
     const rawPhotoType = (formData.get("photoType") as string) || "FRONT";
     const photoType = ["FRONT", "SIDE", "BACK"].includes(rawPhotoType) ? rawPhotoType : "FRONT";
-    const weight = formData.get("weight") as string;
+    const rawWeight = formData.get("weight") as string | null;
+    let parsedWeight: number | null = null;
+    if (rawWeight !== null && rawWeight !== "") {
+      const n = Number(rawWeight);
+      if (!Number.isFinite(n) || n < 0 || n > 500) {
+        return { success: false, error: "Invalid weight measurement" };
+      }
+      parsedWeight = n;
+    }
 
     if (!file) {
       return { success: false, error: "No image file provided" };
@@ -62,14 +92,17 @@ export async function addProgressPhoto(formData: FormData) {
     await writeFile(uploadPath, buffer);
     const photoUrl = `/uploads/progress/${fileName}`;
 
-    const progressPhoto = await prisma.progressPhoto.create({
-      data: {
-        memberId: member.id,
-        photoUrl,
-        photoType,
-        weight: weight ? parseFloat(weight) : null,
-      },
-    });
+    const progressPhoto = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.progressPhoto.create({
+        data: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          photoUrl,
+          photoType,
+          weight: parsedWeight,
+        },
+      }),
+    );
 
     revalidatePath("/member/progress");
     return { success: true, data: serializeData(progressPhoto) };
@@ -84,44 +117,44 @@ export async function addProgressPhoto(formData: FormData) {
  */
 export async function getMemberProgress() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+
+      if (!member) return null;
+
+      const [measurements, photos, goals] = await Promise.all([
+        tx.progress.findMany({
+          where: { memberId: member.id, tenantId: ctx.tenantId! },
+          orderBy: { createdAt: "asc" },
+          take: 100,
+        }),
+        tx.progressPhoto.findMany({
+          where: { memberId: member.id, tenantId: ctx.tenantId! },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+        }),
+        tx.goal.findMany({
+          where: { memberId: member.id, tenantId: ctx.tenantId! },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+        }),
+      ]);
+
+      return { measurements, photos, goals };
     });
 
-    if (!member) {
+    if (!result) {
       return { success: false, error: "Member profile not found" };
     }
 
-    const [measurements, photos, goals] = await Promise.all([
-      prisma.progress.findMany({
-        where: { memberId: member.id },
-        orderBy: { createdAt: "asc" },
-        take: 100,
-      }),
-      prisma.progressPhoto.findMany({
-        where: { memberId: member.id },
-        orderBy: { createdAt: "desc" },
-        take: 50,
-      }),
-      prisma.goal.findMany({
-        where: { memberId: member.id },
-        orderBy: { createdAt: "desc" },
-        take: 50,
-      }),
-    ]);
-
     return {
       success: true,
-      data: serializeData({
-        measurements,
-        photos,
-        goals,
-      }),
+      data: serializeData(result),
     };
   } catch (error) {
     console.error("Error fetching progress:", error);
@@ -134,37 +167,45 @@ export async function getMemberProgress() {
  */
 export async function addMeasurement(data: any) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
+    const parsed = AddMeasurementSchema.safeParse(data);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
     }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const ctx = await requireActionContext(["MEMBER"]);
+    const input = parsed.data;
+
+    const progress = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
+
+      return tx.progress.create({
+        data: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          weight: input.weight ?? undefined,
+          height: input.height ?? undefined,
+          bodyFat: input.bodyFat ?? undefined,
+          chest: input.chest ?? undefined,
+          waist: input.waist ?? undefined,
+          hips: input.hips ?? undefined,
+          biceps: input.biceps ?? undefined,
+          thighs: input.thighs ?? undefined,
+          shoulders: input.shoulders ?? undefined,
+          forearms: input.forearms ?? undefined,
+          calves: input.calves ?? undefined,
+          neck: input.neck ?? undefined,
+          notes: input.notes ?? undefined,
+        },
+      });
     });
 
-    if (!member) {
+    if (!progress) {
       return { success: false, error: "Member profile not found" };
     }
-
-    const progress = await prisma.progress.create({
-      data: {
-        memberId: member.id,
-        weight: data.weight ?? undefined,
-        height: data.height ?? undefined,
-        bodyFat: data.bodyFat ?? undefined,
-        chest: data.chest ?? undefined,
-        waist: data.waist ?? undefined,
-        hips: data.hips ?? undefined,
-        biceps: data.biceps ?? undefined,
-        thighs: data.thighs ?? undefined,
-        shoulders: data.shoulders ?? undefined,
-        forearms: data.forearms ?? undefined,
-        calves: data.calves ?? undefined,
-        neck: data.neck ?? undefined,
-        notes: data.notes ?? undefined,
-      },
-    });
 
     revalidatePath("/member/progress");
     return { success: true, data: serializeData(progress) };
@@ -179,31 +220,46 @@ export async function addMeasurement(data: any) {
  */
 export async function updateGoalProgress(goalId: string, newValue: number) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
-
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
-    if (!member) return { success: false, error: "Member profile not found" };
-
-    const goal = await prisma.goal.findUnique({ where: { id: goalId } });
-    if (!goal) return { success: false, error: "Goal not found" };
-
-    if (goal.memberId !== member.id) {
-      return { success: false, error: "Forbidden: You can only update your own goals" };
+    const parsedVal = GoalValueSchema.safeParse(newValue);
+    if (!parsedVal.success) {
+      return { success: false, error: "Invalid goal value" };
     }
 
-    const isAchieved = newValue >= Number(goal.targetValue);
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    await prisma.goal.update({
-      where: { id: goalId },
-      data: {
-        currentValue: newValue,
-        isAchieved,
-        achievedAt: isAchieved ? new Date() : null,
-      },
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return { error: "Member profile not found" as const };
+
+      const goal = await tx.goal.findFirst({
+        where: { id: goalId, tenantId: ctx.tenantId! },
+      });
+      if (!goal) return { error: "Goal not found" as const };
+
+      if (goal.memberId !== member.id) {
+        return { error: "Forbidden: You can only update your own goals" as const };
+      }
+
+      const isAchieved = parsedVal.data >= Number(goal.targetValue);
+
+      await tx.goal.update({
+        where: { id: goalId },
+        data: {
+          currentValue: parsedVal.data,
+          isAchieved,
+          achievedAt: isAchieved ? new Date() : null,
+        },
+      });
+
+      return { ok: true as const };
     });
+
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
+    }
 
     revalidatePath("/member/progress");
     return { success: true };

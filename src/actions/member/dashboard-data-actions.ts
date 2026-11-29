@@ -1,49 +1,88 @@
 "use server";
 
-import { auth } from "@/auth";
-
-import { prisma } from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 
 export async function getMemberDashboardStats(userId: string) {
-  const session = await auth();
-  if (!session?.user || (session.user.id !== userId && session.user.role !== "SUPER_ADMIN")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const member = await prisma.member.findUnique({
-      where: { userId },
-      include: {
-        subscription: {
-          include: { plan: true },
+    const ctx = await requireActionContext();
+    if (ctx.userId !== userId && ctx.role !== "SUPER_ADMIN") {
+      return { success: false, error: "Unauthorized" };
+    }
+
+    const payload = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: {
+          userId,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {}),
         },
-        _count: {
-          select: { attendance: true, classBookings: true },
-        },
-      },
-    });
-
-    if (!member) throw new Error("Member not found");
-
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-    const [upcomingBookings, weeklyLogs] = await Promise.all([
-      prisma.classBooking.findMany({
-        where: { memberId: member.id, status: "CONFIRMED" },
-        take: 3,
         include: {
-          schedule: {
-            include: {
-              class: { include: { trainer: { include: { user: true } } } },
-            },
+          subscription: {
+            include: { plan: true },
+          },
+          _count: {
+            select: { attendance: true, classBookings: true },
           },
         },
-      }),
-      prisma.workoutLog.findMany({
-        where: { memberId: member.id, createdAt: { gte: sevenDaysAgo } },
-        orderBy: { createdAt: "asc" },
-      }),
-    ]);
+      });
+
+      if (!member) return null;
+
+      const sevenDaysAgo = new Date();
+      sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+
+      const [upcomingBookings, weeklyLogs, assignedPlans, recentAttendance] = await Promise.all([
+        tx.classBooking.findMany({
+          where: { memberId: member.id, status: "CONFIRMED" },
+          take: 3,
+          include: {
+            schedule: {
+              include: {
+                class: {
+                  include: {
+                    trainer: {
+                      include: {
+                        user: { select: { firstName: true, lastName: true } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+        tx.workoutLog.findMany({
+          where: { memberId: member.id, createdAt: { gte: sevenDaysAgo } },
+          orderBy: { createdAt: "asc" },
+        }),
+        tx.member.findUnique({
+          where: { id: member.id },
+          include: {
+            workoutPlans: {
+              where: { isTemplate: false },
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              include: { exercises: { orderBy: { sortOrder: "asc" } } },
+            },
+            dietPlans: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              include: { meals: { orderBy: { sortOrder: "asc" } } },
+            },
+          },
+        }),
+        tx.attendance.findMany({
+          where: { memberId: member.id },
+          orderBy: { date: "desc" },
+          take: 30,
+        }),
+      ]);
+
+      return { member, upcomingBookings, weeklyLogs, assignedPlans, recentAttendance };
+    });
+
+    if (!payload) return { success: false, error: "Member not found" };
+    const { member, upcomingBookings, weeklyLogs, assignedPlans, recentAttendance } = payload;
 
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const weeklyProgress = days.map((day, i) => {
@@ -64,24 +103,6 @@ export async function getMemberDashboardStats(userId: string) {
       trainer: b.schedule.class.trainer.user?.firstName || "Trainer",
       booked: true,
     }));
-
-    // Get current workout and diet plans assigned by trainer
-    const assignedPlans = await prisma.member.findUnique({
-      where: { id: member.id },
-      include: {
-        workoutPlans: {
-          where: { isTemplate: false }, // Only actual assigned plans
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          include: { exercises: { orderBy: { sortOrder: "asc" } } },
-        },
-        dietPlans: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          include: { meals: { orderBy: { sortOrder: "asc" } } },
-        },
-      },
-    });
 
     const activeWorkout = assignedPlans?.workoutPlans?.[0];
     const activeDiet = assignedPlans?.dietPlans?.[0];
@@ -113,13 +134,6 @@ export async function getMemberDashboardStats(userId: string) {
           })),
         }
       : null;
-
-    // Calculate real streak (existing logic...)
-    const recentAttendance = await prisma.attendance.findMany({
-      where: { memberId: member.id },
-      orderBy: { date: "desc" },
-      take: 30,
-    });
 
     let streak = 0;
     if (recentAttendance.length > 0) {

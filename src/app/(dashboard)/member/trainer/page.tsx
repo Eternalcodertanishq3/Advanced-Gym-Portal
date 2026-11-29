@@ -75,9 +75,10 @@ export default async function TrainerPage() {
               <div className="relative z-10">
                 <div className="mx-auto mb-6 h-24 w-24 rounded-3xl border-2 border-brand-orange/30 bg-surface-elevated p-1">
                   <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-[1.25rem] bg-brand-navy font-display text-3xl font-bold text-white">
-                    {trainer.user.avatar ? (
+                    {typeof trainer.user.avatar === "string" &&
+                    /^(https?:\/\/|\/)/i.test(trainer.user.avatar.trim()) ? (
                       <img
-                        src={trainer.user.avatar}
+                        src={trainer.user.avatar.trim()}
                         alt={trainer.user.firstName}
                         className="h-full w-full object-cover"
                       />

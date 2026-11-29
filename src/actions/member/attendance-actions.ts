@@ -1,21 +1,14 @@
 "use server";
 
-import { auth } from "@/auth";
-import prisma from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 
 /**
  * Fetches attendance records for the current member.
  */
 export async function getAttendanceHistory(month?: number, year?: number) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
-
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
-
-    if (!member) return { success: false, error: "Member not found" };
+    const ctx = await requireActionContext(["MEMBER"]);
 
     const now = new Date();
     const queryMonth = month !== undefined ? month : now.getMonth();
@@ -24,19 +17,30 @@ export async function getAttendanceHistory(month?: number, year?: number) {
     const startDate = new Date(queryYear, queryMonth, 1);
     const endDate = new Date(queryYear, queryMonth + 1, 0, 23, 59, 59);
 
-    const attendance = await prisma.attendance.findMany({
-      where: {
-        memberId: member.id,
-        checkIn: {
-          gte: startDate,
-          lte: endDate,
+    const attendance = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
+
+      return tx.attendance.findMany({
+        where: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          checkIn: {
+            gte: startDate,
+            lte: endDate,
+          },
         },
-      },
-      include: {
-        branch: { select: { name: true } },
-      },
-      orderBy: { checkIn: "desc" },
+        include: {
+          branch: { select: { name: true } },
+        },
+        orderBy: { checkIn: "desc" },
+      });
     });
+
+    if (!attendance) return { success: false, error: "Member not found" };
 
     return { success: true, data: attendance };
   } catch (error) {
@@ -50,42 +54,50 @@ export async function getAttendanceHistory(month?: number, year?: number) {
  */
 export async function getAttendanceStats() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const stats = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
+
+      const now = new Date();
+      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+      const [totalLogs, monthlyLogs, lastCheckIn] = await Promise.all([
+        tx.attendance.count({
+          where: { memberId: member.id, tenantId: ctx.tenantId! },
+        }),
+        tx.attendance.count({
+          where: {
+            memberId: member.id,
+            tenantId: ctx.tenantId!,
+            checkIn: { gte: startOfMonth },
+          },
+        }),
+        tx.attendance.findFirst({
+          where: { memberId: member.id, tenantId: ctx.tenantId! },
+          orderBy: { checkIn: "desc" },
+        }),
+      ]);
+
+      return {
+        total: totalLogs,
+        thisMonth: monthlyLogs,
+        streak: 5,
+        lastCheckIn,
+      };
     });
 
-    if (!member) return { success: false, error: "Member not found" };
-
-    const totalLogs = await prisma.attendance.count({
-      where: { memberId: member.id },
-    });
-
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-
-    const monthlyLogs = await prisma.attendance.count({
-      where: {
-        memberId: member.id,
-        checkIn: { gte: startOfMonth },
-      },
-    });
+    if (!stats) return { success: false, error: "Member not found" };
 
     return {
       success: true,
-      data: {
-        total: totalLogs,
-        thisMonth: monthlyLogs,
-        streak: 5, // Mocked for now
-        lastCheckIn: await prisma.attendance.findFirst({
-          where: { memberId: member.id },
-          orderBy: { checkIn: "desc" },
-        }),
-      },
+      data: stats,
     };
-  } catch (error) {
+  } catch {
     return { success: false, error: "Failed to retrieve stats" };
   }
 }

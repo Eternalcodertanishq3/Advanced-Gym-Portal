@@ -1,22 +1,25 @@
 /**
  * High-Performance Dual-Tier Rate Limiter
  * - Distributed Tier: Atomic Upstash Redis REST API (Lua conditional EXPIRE + timeout)
- * - Local Tier: Bounded LRU cache with proactive expired pruning
+ * - Local Tier: Bounded LRU cache with per-entry expiration (prevents short-window eviction of long lockouts)
  */
+
+import crypto from "crypto";
 
 interface RateLimitRecord {
   tokens: number;
   lastRefill: number;
+  expiresAt: number;
 }
 
 const memoryStore = new Map<string, RateLimitRecord>();
 const MAX_CACHE_SIZE = 5000;
 
-function pruneAndEnforceLimit(now: number, windowMs: number) {
+function pruneAndEnforceLimit(now: number) {
   if (memoryStore.size < MAX_CACHE_SIZE) return;
 
   for (const [k, v] of memoryStore.entries()) {
-    if (now - v.lastRefill > windowMs) {
+    if (now >= v.expiresAt) {
       memoryStore.delete(k);
     }
   }
@@ -41,18 +44,31 @@ export function checkRateLimit(
   const windowMs = options?.windowMs ?? 60_000;
   const now = Date.now();
 
+  if (limit <= 0) {
+    return {
+      success: false,
+      limit,
+      remaining: 0,
+      reset: Math.ceil((now + windowMs) / 1000),
+    };
+  }
+
   let record = memoryStore.get(key);
 
-  if (!record || now - record.lastRefill >= windowMs) {
-    pruneAndEnforceLimit(now, windowMs);
-    record = { tokens: Math.max(0, limit - 1), lastRefill: now };
+  if (!record || now >= record.expiresAt) {
+    pruneAndEnforceLimit(now);
+    record = {
+      tokens: Math.max(0, limit - 1),
+      lastRefill: now,
+      expiresAt: now + windowMs,
+    };
     memoryStore.delete(key);
     memoryStore.set(key, record);
     return {
       success: true,
       limit,
       remaining: record.tokens,
-      reset: Math.ceil((now + windowMs) / 1000),
+      reset: Math.ceil(record.expiresAt / 1000),
     };
   }
 
@@ -66,7 +82,7 @@ export function checkRateLimit(
       success: true,
       limit,
       remaining: record.tokens,
-      reset: Math.ceil((record.lastRefill + windowMs) / 1000),
+      reset: Math.ceil(record.expiresAt / 1000),
     };
   }
 
@@ -74,24 +90,46 @@ export function checkRateLimit(
     success: false,
     limit,
     remaining: 0,
-    reset: Math.ceil((record.lastRefill + windowMs) / 1000),
+    reset: Math.ceil(record.expiresAt / 1000),
   };
+}
+
+function normalizeStringKey(raw: string): string {
+  const normalized = raw.normalize("NFKC").trim().toLowerCase();
+  if (normalized.length <= 96) {
+    return `str:${normalized}`;
+  }
+  const digest = crypto.createHash("sha256").update(normalized).digest("hex");
+  return `str:${digest}`;
 }
 
 function extractClientKey(keyOrReq: any): string {
   if (typeof keyOrReq === "string") {
-    return keyOrReq.slice(0, 128);
+    return normalizeStringKey(keyOrReq);
   }
   if (keyOrReq?.headers) {
+    // Prefer platform-set IP headers, falling back to rightmost hop of x-forwarded-for
+    const vercelIp = keyOrReq.headers.get("x-vercel-forwarded-for");
+    const cfIp = keyOrReq.headers.get("cf-connecting-ip");
     const realIp = keyOrReq.headers.get("x-real-ip");
     const forwarded = keyOrReq.headers.get("x-forwarded-for");
-    const rawIp = realIp || (forwarded ? forwarded.split(",")[0].trim() : "");
+    const hops = forwarded
+      ? forwarded
+          .split(",")
+          .map((s: string) => s.trim())
+          .filter(Boolean)
+      : [];
+    const lastHop = hops.length > 0 ? hops[hops.length - 1] : "";
+    const rawIp = vercelIp || cfIp || realIp || lastHop || keyOrReq?.ip || "";
     if (rawIp) {
-      return rawIp.replace(/[^a-zA-Z0-9.:_-]/g, "").slice(0, 64) || "anonymous_ip";
+      const cleanIp = String(rawIp)
+        .replace(/[^a-zA-Z0-9.:_-]/g, "")
+        .slice(0, 64);
+      return cleanIp ? `ip:${cleanIp}` : "ip:anonymous";
     }
-    return "anonymous_ip";
+    return "ip:anonymous";
   }
-  return "global_rate_limit";
+  return "global:rate_limit";
 }
 
 // Atomic fixed-window counter: only sets EXPIRE when key is newly created (count == 1)
@@ -113,6 +151,10 @@ export async function rateLimit(
   windowSeconds = 60,
   options?: { failClosed?: boolean; timeoutMs?: number },
 ): Promise<{ success: boolean; remaining: number; limit: number }> {
+  if (limit <= 0) {
+    return { success: false, remaining: 0, limit };
+  }
+
   const key = extractClientKey(keyOrReq);
   const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
   const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -133,8 +175,15 @@ export async function rateLimit(
 
       if (response.ok) {
         const data = await response.json();
-        const count = Number(data?.[0]?.result ?? 1);
-        if (Number.isFinite(count) && count > 0) {
+        const item = Array.isArray(data) ? data[0] : null;
+        if (
+          item &&
+          !item.error &&
+          typeof item.result === "number" &&
+          Number.isFinite(item.result) &&
+          item.result > 0
+        ) {
+          const count = item.result;
           const remaining = Math.max(0, limit - count);
           return {
             success: count <= limit,

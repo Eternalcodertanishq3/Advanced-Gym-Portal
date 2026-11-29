@@ -3,13 +3,30 @@ import bcryptjs from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
+function isLocalDatabaseUrl(dbUrl: string | undefined): boolean {
+  if (!dbUrl) return true;
+  try {
+    const parsed = new URL(dbUrl);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+  } catch {
+    return dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1');
+  }
+}
+
 async function main() {
   const isProd = process.env.NODE_ENV === 'production';
+  const isLocalDb = isLocalDatabaseUrl(process.env.DATABASE_URL);
   const seedPassword = process.env.SEED_SUPER_ADMIN_PASSWORD;
 
   if (isProd && (!seedPassword || process.env.ALLOW_PROD_SEED !== 'true')) {
     throw new Error(
       'Refusing to seed in production without ALLOW_PROD_SEED=true and SEED_SUPER_ADMIN_PASSWORD.',
+    );
+  }
+
+  if (!isLocalDb && !seedPassword) {
+    throw new Error(
+      'Refusing to seed a non-local database without SEED_SUPER_ADMIN_PASSWORD explicitly set.',
     );
   }
 

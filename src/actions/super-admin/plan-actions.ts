@@ -1,18 +1,46 @@
 "use server";
 
-import prisma from "@/lib/prisma";
+import prisma, { resolveTenantId } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { ensureSuperAdmin, recordAudit } from "@/lib/action-utils";
+import { ensureSuperAdmin, recordAudit, verifyActiveSession } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { serializeData } from "@/lib/utils";
 
 /**
- * Fetch all subscription plans
+ * Fetch subscription plans scoped safely to verified tenant or Super Admin.
  */
 export async function getPlans() {
   try {
-    const plans = await prisma.plan.findMany({
-      orderBy: { sortOrder: "asc" },
-    });
+    let isSuperAdmin = false;
+    let verifiedTenantId: string | null = null;
+    try {
+      const liveUser = await verifyActiveSession();
+      isSuperAdmin = liveUser.role === "SUPER_ADMIN";
+      verifiedTenantId = liveUser.tenantId;
+    } catch {
+      // Unauthenticated public landing page fallback
+    }
+
+    const scopedTenantId = verifiedTenantId || (await resolveTenantId()) || null;
+
+    if (isSuperAdmin) {
+      const plans = await withTenantRLS("SUPER_ADMIN_BYPASS", (tx) =>
+        tx.plan.findMany({
+          orderBy: { sortOrder: "asc" },
+        }),
+      );
+      return { success: true, plans: serializeData(plans) };
+    }
+
+    const rlsScope = scopedTenantId || "SUPER_ADMIN_BYPASS";
+    const plans = await withTenantRLS(rlsScope, (tx) =>
+      tx.plan.findMany({
+        where: scopedTenantId
+          ? { isActive: true, tenantId: scopedTenantId }
+          : { isActive: true, tenantId: null },
+        orderBy: { sortOrder: "asc" },
+      }),
+    );
     return { success: true, plans: serializeData(plans) };
   } catch (error: unknown) {
     console.error("Failed to fetch plans:", error);

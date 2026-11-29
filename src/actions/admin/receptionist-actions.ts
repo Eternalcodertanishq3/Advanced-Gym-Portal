@@ -1,32 +1,53 @@
 "use server";
 
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
 import { hasPermission } from "@/lib/permissions";
-import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
+import { withTenantRLS } from "@/lib/rls";
 import { serializeData } from "@/lib/utils";
 import { revalidatePath } from "next/cache";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+
+const SAFE_USER_SELECT = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  email: true,
+  phone: true,
+  avatar: true,
+  role: true,
+  status: true,
+  branchId: true,
+  tenantId: true,
+} as const;
+
+const CreateReceptionistSchema = z.object({
+  firstName: z.string().trim().min(1).max(60),
+  lastName: z.string().trim().min(1).max(60),
+  email: z.string().trim().email().toLowerCase(),
+  phone: z.string().trim().max(25).optional().nullable(),
+  shiftStart: z.string().trim().max(10).optional(),
+  shiftEnd: z.string().trim().max(10).optional(),
+  salary: z.coerce.number().finite().min(0).max(100_000_000).optional().nullable(),
+});
+
+const UpdateReceptionistSchema = CreateReceptionistSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
 
 export async function getReceptionistDashboardStats() {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (!hasPermission(session.user.role, "manage:members") &&
-      !hasPermission(session.user.role, "manage:staff"))
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:members") && !hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
+    }
+
     const now = new Date();
     const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-    const tenantFilter =
-      session.user.role !== "SUPER_ADMIN" && session.user.tenantId
-        ? { tenantId: session.user.tenantId }
-        : {};
+    const tenantFilter = ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {};
     const branchFilter =
-      session.user.role !== "SUPER_ADMIN" && session.user.branchId
-        ? { branchId: session.user.branchId }
-        : {};
+      ctx.role !== "SUPER_ADMIN" && ctx.branchId ? { branchId: ctx.branchId } : {};
 
     const [
       todayCheckIns,
@@ -35,39 +56,46 @@ export async function getReceptionistDashboardStats() {
       newWalkIns,
       todayPaymentAgg,
       recentCheckInsRaw,
-    ] = await Promise.all([
-      prisma.attendance.count({
-        where: { ...tenantFilter, ...branchFilter, date: { gte: today } },
-      }),
-      prisma.payment.count({ where: { ...tenantFilter, ...branchFilter, status: "PENDING" } }),
-      prisma.gymClass.count({ where: { ...tenantFilter, ...branchFilter, isActive: true } }),
-      prisma.member.count({
-        where: {
-          ...tenantFilter,
-          ...(session.user.role !== "SUPER_ADMIN" && session.user.branchId
-            ? { user: { branchId: session.user.branchId } }
-            : {}),
-          joinDate: { gte: today },
-        },
-      }),
-      prisma.payment.aggregate({
-        _sum: { total: true },
-        where: { ...tenantFilter, ...branchFilter, status: "COMPLETED", createdAt: { gte: today } },
-      }),
-      prisma.attendance.findMany({
-        where: { ...tenantFilter, ...branchFilter, date: { gte: today } },
-        take: 5,
-        orderBy: { checkIn: "desc" },
-        include: {
-          member: {
-            include: { user: true },
+    ] = await withTenantRLS(ctx.rlsScope, (tx) =>
+      Promise.all([
+        tx.attendance.count({
+          where: { ...tenantFilter, ...branchFilter, date: { gte: today } },
+        }),
+        tx.payment.count({ where: { ...tenantFilter, ...branchFilter, status: "PENDING" } }),
+        tx.gymClass.count({ where: { ...tenantFilter, ...branchFilter, isActive: true } }),
+        tx.member.count({
+          where: {
+            ...tenantFilter,
+            ...(ctx.role !== "SUPER_ADMIN" && ctx.branchId
+              ? { user: { branchId: ctx.branchId } }
+              : {}),
+            joinDate: { gte: today },
           },
-          user: {
-            select: { firstName: true, lastName: true },
+        }),
+        tx.payment.aggregate({
+          _sum: { total: true },
+          where: {
+            ...tenantFilter,
+            ...branchFilter,
+            status: "COMPLETED",
+            createdAt: { gte: today },
           },
-        },
-      }),
-    ]);
+        }),
+        tx.attendance.findMany({
+          where: { ...tenantFilter, ...branchFilter, date: { gte: today } },
+          take: 5,
+          orderBy: { checkIn: "desc" },
+          include: {
+            member: {
+              include: { user: { select: { firstName: true, lastName: true } } },
+            },
+            user: {
+              select: { firstName: true, lastName: true },
+            },
+          },
+        }),
+      ]),
+    );
 
     const todayCollection = Number(todayPaymentAgg._sum.total || 0);
     const recentCheckIns = recentCheckInsRaw.map((a) => {
@@ -110,27 +138,26 @@ export async function generateVisitorPass(data: {
   purpose: string;
   validUntil: Date;
 }) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (!hasPermission(session.user.role, "manage:members") &&
-      !hasPermission(session.user.role, "manage:staff"))
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const pass = await prisma.visitorPass.create({
-      data: {
-        name: data.name,
-        phone: data.phone,
-        email: data.email,
-        purpose: data.purpose,
-        validUntil: data.validUntil,
-        passCode: `GUEST-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        createdBy: session.user.id,
-        tenantId: session.user.tenantId || null,
-      },
-    });
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:members") && !hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
+    }
+
+    const pass = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.visitorPass.create({
+        data: {
+          name: data.name,
+          phone: data.phone,
+          email: data.email,
+          purpose: data.purpose,
+          validUntil: data.validUntil,
+          passCode: `GUEST-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          createdBy: ctx.userId,
+          tenantId: ctx.tenantId,
+        },
+      }),
+    );
 
     return { success: true, data: serializeData(pass) };
   } catch {
@@ -139,14 +166,16 @@ export async function generateVisitorPass(data: {
 }
 
 export async function getReceptionists(page = 1, limit = 10, search = "") {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
+    }
+
     const where: any = {};
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.user = { tenantId: session.user.tenantId };
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
+      where.user = { tenantId: ctx.tenantId! };
     }
 
     if (search) {
@@ -163,18 +192,20 @@ export async function getReceptionists(page = 1, limit = 10, search = "") {
     const safeLimit = Math.min(Math.max(1, limit), 100);
     const skip = (Math.max(1, page) - 1) * safeLimit;
 
-    const [receptionists, total] = await Promise.all([
-      prisma.receptionist.findMany({
-        where,
-        skip,
-        take: safeLimit,
-        include: {
-          user: true,
-        },
-        orderBy: { createdAt: "desc" },
-      }),
-      prisma.receptionist.count({ where }),
-    ]);
+    const [receptionists, total] = await withTenantRLS(ctx.rlsScope, (tx) =>
+      Promise.all([
+        tx.receptionist.findMany({
+          where,
+          skip,
+          take: safeLimit,
+          include: {
+            user: { select: SAFE_USER_SELECT },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+        tx.receptionist.count({ where }),
+      ]),
+    );
 
     return {
       success: true,
@@ -197,20 +228,24 @@ export async function getReceptionists(page = 1, limit = 10, search = "") {
 }
 
 export async function getReceptionistById(id: string) {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const where: any = { id };
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.user = { tenantId: session.user.tenantId };
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
     }
 
-    const rec = await prisma.receptionist.findFirst({
-      where,
-      include: { user: true },
-    });
+    const where: any = { id };
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
+      where.user = { tenantId: ctx.tenantId! };
+    }
+
+    const rec = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.receptionist.findFirst({
+        where,
+        include: { user: { select: SAFE_USER_SELECT } },
+      }),
+    );
     if (!rec) return { success: false, error: "Receptionist not found" };
     return { success: true, data: serializeData(rec) };
   } catch (error: unknown) {
@@ -219,49 +254,57 @@ export async function getReceptionistById(id: string) {
 }
 
 export async function createReceptionist(data: any) {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const bcrypt = require("bcryptjs");
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
+    }
+    const parsed = CreateReceptionistSchema.safeParse(data);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+    const input = parsed.data;
+
     const hashedPassword = await bcrypt.hash(
       SECURITY.DEFAULT_TEMP_PASSWORD(),
       SECURITY.BCRYPT_ROUNDS,
     );
-    const tenantId = session.user.tenantId || null;
-    const { withTenantRLS } = await import("@/lib/rls");
+    const tenantId = ctx.tenantId;
 
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
       const existing = await tx.user.findFirst({
         where: {
-          OR: [{ email: data.email }, ...(data.phone ? [{ phone: data.phone }] : [])],
+          OR: [{ email: input.email }, ...(input.phone ? [{ phone: input.phone }] : [])],
         },
+        select: { id: true },
       });
       if (existing) throw new Error("A user with this email or phone already exists.");
 
       const user = await tx.user.create({
         data: {
-          firstName: data.firstName,
-          lastName: data.lastName,
-          email: data.email,
-          phone: data.phone,
+          firstName: input.firstName,
+          lastName: input.lastName,
+          email: input.email,
+          phone: input.phone ?? undefined,
           password: hashedPassword,
           role: "RECEPTIONIST",
           status: "ACTIVE",
           passwordResetRequired: true,
           tenantId,
-          branchId: session.user.branchId || null,
+          branchId: ctx.branchId || null,
         },
+        select: SAFE_USER_SELECT,
       });
 
       const rec = await tx.receptionist.create({
         data: {
           userId: user.id,
-          shiftStart: data.shiftStart || "06:00",
-          shiftEnd: data.shiftEnd || "22:00",
-          salary: data.salary,
+          tenantId,
+          shiftStart: input.shiftStart || "06:00",
+          shiftEnd: input.shiftEnd || "22:00",
+          salary: input.salary ?? undefined,
         },
+        include: { user: { select: SAFE_USER_SELECT } },
       });
 
       return rec;
@@ -282,44 +325,52 @@ export async function createReceptionist(data: any) {
 }
 
 export async function updateReceptionist(id: string, data: any) {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "manage:staff")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
-    const existing = await prisma.receptionist.findFirst({
-      where: {
-        id,
-        ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { user: { tenantId } } : {}),
-      },
-    });
-    if (!existing) {
-      return { success: false, error: "Receptionist not found" };
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "manage:staff")) {
+      return { success: false, error: "Unauthorized" };
     }
+    const parsed = UpdateReceptionistSchema.safeParse(data);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
+    }
+    const input = parsed.data;
 
-    const { withTenantRLS } = await import("@/lib/rls");
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const existing = await tx.receptionist.findFirst({
+        where: {
+          id,
+          ...(ctx.role !== "SUPER_ADMIN"
+            ? { tenantId: ctx.tenantId!, user: { tenantId: ctx.tenantId! } }
+            : {}),
+        },
+        select: { id: true },
+      });
+      if (!existing) return null;
 
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       return tx.receptionist.update({
         where: { id: existing.id },
         data: {
-          shiftStart: data.shiftStart,
-          shiftEnd: data.shiftEnd,
-          salary: data.salary,
-          isActive: data.isActive,
+          ...(input.shiftStart !== undefined ? { shiftStart: input.shiftStart } : {}),
+          ...(input.shiftEnd !== undefined ? { shiftEnd: input.shiftEnd } : {}),
+          ...(input.salary !== undefined ? { salary: input.salary } : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
           user: {
             update: {
-              firstName: data.firstName,
-              lastName: data.lastName,
-              email: data.email,
-              phone: data.phone,
+              ...(input.firstName !== undefined ? { firstName: input.firstName } : {}),
+              ...(input.lastName !== undefined ? { lastName: input.lastName } : {}),
+              ...(input.email !== undefined ? { email: input.email } : {}),
+              ...(input.phone !== undefined ? { phone: input.phone } : {}),
             },
           },
         },
-        include: { user: true },
+        include: { user: { select: SAFE_USER_SELECT } },
       });
     });
+
+    if (!result) {
+      return { success: false, error: "Receptionist not found" };
+    }
 
     revalidatePath("/admin/receptionists");
     return { success: true, data: serializeData(result) };

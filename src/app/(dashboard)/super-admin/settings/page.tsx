@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 
 export default async function SuperAdminSettingsPage() {
   const session = await auth();
-  if (!session?.user) redirect("/login");
+  if (!session?.user || session.user.role !== "SUPER_ADMIN") redirect("/login");
 
   return (
     <div className="space-y-8 duration-700 animate-in fade-in slide-in-from-bottom-4">

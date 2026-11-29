@@ -1,7 +1,7 @@
 "use server";
 
-import { auth } from "@/auth";
-import { prisma } from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 
 /**
@@ -9,26 +9,29 @@ import { revalidatePath } from "next/cache";
  */
 export async function getChallenges() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const challenges = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return null;
+
+      return tx.challenge.findMany({
+        where: { isActive: true, tenantId: ctx.tenantId! },
+        include: {
+          participants: {
+            where: { memberId: member.id },
+          },
+          _count: {
+            select: { participants: true },
+          },
+        },
+      });
     });
 
-    if (!member) return { success: false, error: "Member not found" };
-
-    const challenges = await prisma.challenge.findMany({
-      where: { isActive: true },
-      include: {
-        participants: {
-          where: { memberId: member.id },
-        },
-        _count: {
-          select: { participants: true },
-        },
-      },
-    });
+    if (!challenges) return { success: false, error: "Member not found" };
 
     return { success: true, data: challenges };
   } catch (error) {
@@ -38,30 +41,58 @@ export async function getChallenges() {
 }
 
 /**
- * Joins a community challenge.
+ * Joins an active community challenge scoped to the member's tenant.
  */
 export async function joinChallenge(challengeId: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
+    if (!challengeId || typeof challengeId !== "string") {
+      return { success: false, error: "Invalid challenge" };
+    }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const ctx = await requireActionContext(["MEMBER"]);
+
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return { error: "Member not found" as const };
+
+      const challenge = await tx.challenge.findFirst({
+        where: {
+          id: challengeId,
+          tenantId: ctx.tenantId!,
+          isActive: true,
+          endDate: { gte: new Date() },
+        },
+        select: { id: true },
+      });
+      if (!challenge) {
+        return { error: "Challenge is inactive, expired, or unavailable." as const };
+      }
+
+      await tx.challengeParticipant.create({
+        data: {
+          challengeId: challenge.id,
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          progress: 0,
+        },
+      });
+
+      return { ok: true as const };
     });
 
-    if (!member) return { success: false, error: "Member not found" };
-
-    await prisma.challengeParticipant.create({
-      data: {
-        challengeId,
-        memberId: member.id,
-        progress: 0,
-      },
-    });
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
+    }
 
     revalidatePath("/member/challenges");
     return { success: true };
-  } catch (error) {
+  } catch (error: unknown) {
+    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+      return { success: false, error: "You have already joined this challenge." };
+    }
     console.error("Error joining challenge:", error);
     return { success: false, error: "Failed to join challenge" };
   }

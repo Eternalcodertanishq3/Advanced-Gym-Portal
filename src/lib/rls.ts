@@ -5,6 +5,11 @@ import { prisma, runWithTenantContext } from "@/lib/prisma";
 // Injects 'app.current_tenant_id' into the PostgreSQL connection session
 // ═══════════════════════════════════════════════════════════════
 
+export type TenantTransactionClient = Omit<
+  typeof prisma,
+  "$connect" | "$disconnect" | "$on" | "$transaction" | "$extends"
+>;
+
 /**
  * Executes a database operation within a dedicated PostgreSQL transaction configured with tenant RLS.
  * Uses parameterized set_config (local=true) and binds AsyncLocalStorage tenant context.
@@ -16,7 +21,7 @@ import { prisma, runWithTenantContext } from "@/lib/prisma";
  */
 export async function withTenantRLS<T>(
   tenantId: string | undefined | null,
-  callback: (tx: any) => Promise<T>,
+  callback: (tx: TenantTransactionClient) => Promise<T>,
   options?: { maxWaitMs?: number; timeoutMs?: number },
 ): Promise<T> {
   if (!tenantId) {
@@ -33,7 +38,7 @@ export async function withTenantRLS<T>(
       async (tx) => {
         // 100% Parameterized session variable injection (local scope: true -> auto-cleared on commit/rollback)
         await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-        return callback(tx);
+        return callback(tx as unknown as TenantTransactionClient);
       },
       {
         maxWait: options?.maxWaitMs ?? 5000,

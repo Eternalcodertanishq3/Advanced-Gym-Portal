@@ -1,50 +1,49 @@
 "use server";
 
-import prisma from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { serializeData } from "@/lib/utils";
 
 export async function getMemberProfile() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        user: {
-          select: {
-            firstName: true,
-            lastName: true,
-            email: true,
-            avatar: true,
-            branch: {
-              select: {
-                name: true,
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          user: {
+            select: {
+              firstName: true,
+              lastName: true,
+              email: true,
+              avatar: true,
+              branch: {
+                select: {
+                  name: true,
+                },
               },
             },
           },
-        },
-        subscription: {
-          include: {
-            plan: true,
+          subscription: {
+            include: {
+              plan: true,
+            },
           },
-        },
-        _count: {
-          select: {
-            attendance: {
-              where: {
-                date: {
-                  gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+          _count: {
+            select: {
+              attendance: {
+                where: {
+                  date: {
+                    gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+                  },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+    );
 
     if (!member) {
       return { success: false, error: "Member profile not found" };

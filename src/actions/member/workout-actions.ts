@@ -1,71 +1,79 @@
 "use server";
 
-import prisma from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
+import { z } from "zod";
+
+const LogWorkoutSchema = z.object({
+  workoutPlanId: z.string().trim().min(1, "Workout plan ID is required"),
+  duration: z.number().finite().int().min(1, "Duration must be positive").max(1440),
+  caloriesBurned: z.number().finite().int().min(0).max(10000).optional(),
+  feeling: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(1000).optional(),
+  completedExercises: z.array(z.any()).max(100),
+});
 
 /**
  * Fetches workout plans assigned to the authenticated member.
  */
 export async function getMemberWorkouts() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
+    const ctx = await requireActionContext(["MEMBER"]);
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-    });
+    const data = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
 
-    if (!member) {
-      return { success: false, error: "Member profile not found" };
-    }
+      if (!member) return null;
 
-    // Get plans specifically assigned to this member OR common templates
-    const plans = await prisma.workoutPlan.findMany({
-      where: {
-        OR: [{ memberId: member.id }, { isTemplate: true }],
-      },
-      include: {
-        exercises: {
-          orderBy: { sortOrder: "asc" },
+      // Get plans specifically assigned to this member OR templates scoped to this tenant
+      const plans = await tx.workoutPlan.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          OR: [{ memberId: member.id }, { isTemplate: true }],
         },
-        trainer: {
-          select: {
-            user: {
-              select: {
-                firstName: true,
-                lastName: true,
-                avatar: true,
+        include: {
+          exercises: {
+            orderBy: { sortOrder: "asc" },
+          },
+          trainer: {
+            select: {
+              user: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  avatar: true,
+                },
               },
             },
           },
         },
-      },
-      orderBy: [
-        { memberId: "desc" }, // Nulls come last in desc order for strings usually, but let's be careful
-        { createdAt: "desc" },
-      ],
+        orderBy: [{ memberId: "desc" }, { createdAt: "desc" }],
+      });
+
+      const recentLogs = await tx.workoutLog.findMany({
+        where: { memberId: member.id, tenantId: ctx.tenantId! },
+        take: 5,
+        orderBy: { createdAt: "desc" },
+        include: {
+          workoutPlan: {
+            select: { name: true },
+          },
+        },
+      });
+
+      return { plans, recentLogs };
     });
 
-    // Get recent logs to show progress
-    const recentLogs = await prisma.workoutLog.findMany({
-      where: { memberId: member.id },
-      take: 5,
-      orderBy: { createdAt: "desc" },
-      include: {
-        workoutPlan: {
-          select: { name: true },
-        },
-      },
-    });
+    if (!data) {
+      return { success: false, error: "Member profile not found" };
+    }
 
     return {
       success: true,
-      data: {
-        plans,
-        recentLogs,
-      },
+      data,
     };
   } catch (error) {
     console.error("Error fetching member workouts:", error);
@@ -74,7 +82,7 @@ export async function getMemberWorkouts() {
 }
 
 /**
- * Logs a completed workout session.
+ * Logs a completed workout session after verifying plan ownership/tenant.
  */
 export async function logWorkoutSession(data: {
   workoutPlanId: string;
@@ -85,32 +93,54 @@ export async function logWorkoutSession(data: {
   completedExercises: any[];
 }) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
+    const parsed = LogWorkoutSchema.safeParse(data);
+    if (!parsed.success) {
+      return { success: false, error: parsed.error.issues[0].message };
     }
 
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
+    const ctx = await requireActionContext(["MEMBER"]);
+    const input = parsed.data;
+
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        select: { id: true },
+      });
+      if (!member) return { error: "Member profile not found" as const };
+
+      const workoutPlan = await tx.workoutPlan.findFirst({
+        where: {
+          id: input.workoutPlanId,
+          tenantId: ctx.tenantId!,
+          OR: [{ memberId: member.id }, { isTemplate: true }],
+        },
+        select: { id: true },
+      });
+      if (!workoutPlan) {
+        return { error: "Forbidden: Workout plan not accessible." as const };
+      }
+
+      const log = await tx.workoutLog.create({
+        data: {
+          memberId: member.id,
+          tenantId: ctx.tenantId!,
+          workoutPlanId: workoutPlan.id,
+          duration: input.duration,
+          caloriesBurned: input.caloriesBurned,
+          feeling: input.feeling as any,
+          notes: input.notes,
+          completedExercises: input.completedExercises,
+        },
+      });
+
+      return { log };
     });
 
-    if (!member) {
-      return { success: false, error: "Member profile not found" };
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
     }
 
-    const log = await prisma.workoutLog.create({
-      data: {
-        memberId: member.id,
-        workoutPlanId: data.workoutPlanId,
-        duration: data.duration,
-        caloriesBurned: data.caloriesBurned,
-        feeling: data.feeling,
-        notes: data.notes,
-        completedExercises: data.completedExercises,
-      },
-    });
-
-    return { success: true, data: log };
+    return { success: true, data: outcome.log };
   } catch (error) {
     console.error("Error logging workout:", error);
     return { success: false, error: "Failed to save workout log" };

@@ -1,46 +1,47 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { triggerRealtimeEvent } from "@/lib/pusher-server";
 
 export async function getClasses(page = 1, limit = 10, search = "") {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
   try {
+    const ctx = await requireActionContext();
     const safeLimit = Math.min(Math.max(1, limit), 100);
     const skip = (Math.max(1, page) - 1) * safeLimit;
 
     const whereClause: any = {};
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      whereClause.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      whereClause.tenantId = ctx.tenantId!;
     }
     if (search) {
       whereClause.name = { contains: search, mode: "insensitive" };
     }
 
-    const [classes, total] = await Promise.all([
-      prisma.gymClass.findMany({
-        where: whereClause,
-        include: {
-          trainer: {
-            include: { user: { select: { firstName: true, lastName: true } } },
-          },
-          schedules: {
-            include: {
-              _count: {
-                select: { bookings: { where: { status: "CONFIRMED" } } },
+    const [classes, total] = await withTenantRLS(ctx.rlsScope, (tx) =>
+      Promise.all([
+        tx.gymClass.findMany({
+          where: whereClause,
+          include: {
+            trainer: {
+              include: { user: { select: { firstName: true, lastName: true } } },
+            },
+            schedules: {
+              include: {
+                _count: {
+                  select: { bookings: { where: { status: "CONFIRMED" } } },
+                },
               },
             },
           },
-        },
-        orderBy: { name: "asc" },
-        skip,
-        take: safeLimit,
-      }),
-      prisma.gymClass.count({ where: whereClause }),
-    ]);
+          orderBy: { name: "asc" },
+          skip,
+          take: safeLimit,
+        }),
+        tx.gymClass.count({ where: whereClause }),
+      ]),
+    );
 
     return {
       success: true,
@@ -62,57 +63,91 @@ export async function createClass(data: {
   capacity: number;
   duration: number;
 }) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
-    const tenantId = session.user.tenantId || null;
-    const gymClass = await prisma.gymClass.create({
-      data: {
-        name: data.name,
-        description: data.description,
-        trainerId: data.trainerId,
-        category: data.category,
-        maxCapacity: Number(data.capacity),
-        duration: Number(data.duration),
-        tenantId,
-        branchId: session.user.branchId || null,
-      },
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    const capacity = Number(data.capacity);
+    const duration = Number(data.duration);
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 500) {
+      return { success: false, error: "Capacity must be an integer between 1 and 500" };
+    }
+    if (!Number.isInteger(duration) || duration < 5 || duration > 480) {
+      return { success: false, error: "Duration must be an integer between 5 and 480 minutes" };
+    }
+
+    const tenantId = ctx.tenantId;
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const trainer = await tx.trainer.findFirst({
+        where: {
+          id: data.trainerId,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
+        },
+        select: { id: true },
+      });
+      if (!trainer) {
+        return { error: "Selected trainer was not found in your gym" as const };
+      }
+
+      const gymClass = await tx.gymClass.create({
+        data: {
+          name: data.name,
+          description: data.description,
+          trainerId: trainer.id,
+          category: data.category,
+          maxCapacity: capacity,
+          duration,
+          tenantId,
+          branchId: ctx.branchId || null,
+        },
+      });
+      return { gymClass };
     });
+
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
+    }
 
     revalidatePath("/admin/classes");
     if (tenantId) {
       await triggerRealtimeEvent(`private-tenant-${tenantId}`, "class:updated", {
-        classId: gymClass.id,
+        classId: outcome.gymClass.id,
         action: "CREATE",
       });
     }
-    return { success: true, data: gymClass };
+    return { success: true, data: outcome.gymClass };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
 export async function getClassById(id: string) {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
   try {
+    const ctx = await requireActionContext();
     const where: any = { id };
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
 
-    const cls = await prisma.gymClass.findFirst({
-      where,
-      include: {
-        trainer: { include: { user: true } },
-        schedules: true,
-      },
-    });
+    const cls = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.gymClass.findFirst({
+        where,
+        include: {
+          trainer: {
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  email: true,
+                  avatar: true,
+                },
+              },
+            },
+          },
+          schedules: true,
+        },
+      }),
+    );
     if (!cls) return { success: false, error: "Class not found" };
     return { success: true, data: cls };
   } catch (error: unknown) {
@@ -121,66 +156,82 @@ export async function getClassById(id: string) {
 }
 
 export async function updateClass(id: string, data: any) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
     const where: any = { id };
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
-    const existing = await prisma.gymClass.findFirst({ where });
-    if (!existing) return { success: false, error: "Class not found" };
 
-    const cls = await prisma.gymClass.update({
-      where: { id: existing.id },
-      data: {
-        name: data.name,
-        description: data.description,
-        trainerId: data.trainerId,
-        category: data.category,
-        maxCapacity: Number(data.capacity),
-        duration: Number(data.duration),
-        isActive: data.isActive,
-      },
+    const capacity = Number(data.capacity);
+    const duration = Number(data.duration);
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 500) {
+      return { success: false, error: "Capacity must be an integer between 1 and 500" };
+    }
+    if (!Number.isInteger(duration) || duration < 5 || duration > 480) {
+      return { success: false, error: "Duration must be an integer between 5 and 480 minutes" };
+    }
+
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const existing = await tx.gymClass.findFirst({ where });
+      if (!existing) return { error: "Class not found" as const };
+
+      if (data.trainerId) {
+        const trainer = await tx.trainer.findFirst({
+          where: {
+            id: data.trainerId,
+            ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {}),
+          },
+          select: { id: true },
+        });
+        if (!trainer) return { error: "Selected trainer not found in this gym" as const };
+      }
+
+      const cls = await tx.gymClass.update({
+        where: { id: existing.id },
+        data: {
+          name: data.name,
+          description: data.description,
+          trainerId: data.trainerId,
+          category: data.category,
+          maxCapacity: capacity,
+          duration,
+          isActive: data.isActive,
+        },
+      });
+      return { existing, cls };
     });
 
+    if ("error" in outcome) return { success: false, error: outcome.error };
+
     revalidatePath("/admin/classes");
-    if (existing.tenantId) {
-      await triggerRealtimeEvent(`private-tenant-${existing.tenantId}`, "class:updated", {
-        classId: cls.id,
+    if (outcome.existing.tenantId) {
+      await triggerRealtimeEvent(`private-tenant-${outcome.existing.tenantId}`, "class:updated", {
+        classId: outcome.cls.id,
         action: "UPDATE",
       });
     }
-    return { success: true, data: cls };
+    return { success: true, data: outcome.cls };
   } catch (error: unknown) {
     return { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
 export async function deleteClass(id: string) {
-  const session = await auth();
-  if (
-    !session?.user?.id ||
-    (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
     const where: any = { id };
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
-    const existing = await prisma.gymClass.findFirst({ where });
-    if (!existing) return { success: false, error: "Class not found" };
 
-    await prisma.gymClass.delete({
-      where: { id: existing.id },
+    const existing = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const found = await tx.gymClass.findFirst({ where });
+      if (!found) return null;
+      await tx.gymClass.delete({ where: { id: found.id } });
+      return found;
     });
+    if (!existing) return { success: false, error: "Class not found" };
 
     revalidatePath("/admin/classes");
     if (existing.tenantId) {
@@ -197,21 +248,38 @@ export async function deleteClass(id: string) {
 
 export async function bookClass(scheduleId: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) return { success: false, error: "Unauthorized" };
-
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: { user: { select: { tenantId: true } } },
-    });
-
-    if (!member) return { success: false, error: "Member profile not found" };
-
-    const tenantId = session.user.tenantId || member.user.tenantId || "SUPER_ADMIN_BYPASS";
-    const { withTenantRLS } = await import("@/lib/rls");
+    const ctx = await requireActionContext();
+    const now = new Date();
 
     // Atomic Transaction with row-level lock on class_schedules to prevent overbooking
-    const { booking, classTenantId, className } = await withTenantRLS(tenantId, async (tx) => {
+    const { booking, classTenantId, className } = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: {
+          userId: ctx.userId,
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {}),
+        },
+        include: {
+          user: { select: { tenantId: true } },
+          subscription: { select: { status: true, endDate: true } },
+        },
+      });
+
+      if (!member) {
+        throw new Error("Member profile not found");
+      }
+
+      if (member.status !== "ACTIVE") {
+        throw new Error("Your membership is not active.");
+      }
+
+      if (
+        !member.subscription ||
+        member.subscription.status !== "ACTIVE" ||
+        new Date(member.subscription.endDate) < now
+      ) {
+        throw new Error("An active subscription is required to book classes.");
+      }
+
       const locked = (await tx.$queryRaw`
         SELECT id FROM class_schedules WHERE id = ${scheduleId} FOR UPDATE
       `) as Array<{ id: string }>;
@@ -232,12 +300,7 @@ export async function bookClass(scheduleId: string) {
         throw new Error("Class schedule not found or inactive");
       }
 
-      if (
-        session.user.role !== "SUPER_ADMIN" &&
-        session.user.tenantId &&
-        schedule.class.tenantId &&
-        schedule.class.tenantId !== session.user.tenantId
-      ) {
+      if (ctx.role !== "SUPER_ADMIN" && schedule.class.tenantId !== ctx.tenantId) {
         throw new Error("Forbidden: Cross-tenant class booking denied");
       }
 
@@ -267,6 +330,7 @@ export async function bookClass(scheduleId: string) {
             data: {
               scheduleId,
               memberId: member.id,
+              tenantId: schedule.class.tenantId ?? ctx.tenantId,
               status: "CONFIRMED",
             },
           });
@@ -287,7 +351,7 @@ export async function bookClass(scheduleId: string) {
         bookingId: booking.id,
       });
     }
-    await triggerRealtimeEvent(`private-user-${session.user.id}`, "notification", {
+    await triggerRealtimeEvent(`private-user-${ctx.userId}`, "notification", {
       id: `booking-${booking.id}`,
       title: "Class Spot Confirmed",
       body: `You are booked for ${className}.`,

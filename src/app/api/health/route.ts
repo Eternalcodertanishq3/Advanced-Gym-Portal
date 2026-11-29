@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { extractClientIp } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 import crypto from "crypto";
 
@@ -19,8 +20,7 @@ function isAuthorizedMonitor(req: Request): boolean {
 
 export async function GET(req: Request) {
   const startTime = Date.now();
-  const forwarded = req.headers.get("x-forwarded-for");
-  const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+  const ip = extractClientIp(req.headers);
   const limiter = await rateLimit(`api:health:${ip}`, 60, 60);
   if (!limiter.success) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });

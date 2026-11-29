@@ -33,7 +33,7 @@ const formSchema = z.object({
   phone: z.string().min(10, "Phone number must be at least 10 digits."),
   shiftStart: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "Invalid time format (HH:MM)"),
   shiftEnd: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "Invalid time format (HH:MM)"),
-  salary: z.coerce.number().min(0, "Salary must be 0 or more."),
+  salary: z.coerce.number<number>().min(0, "Salary must be 0 or more."),
 });
 
 export default function NewReceptionistPage() {

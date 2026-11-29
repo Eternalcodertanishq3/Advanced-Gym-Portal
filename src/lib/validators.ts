@@ -117,7 +117,7 @@ export const RegisterSchema = z
         return age >= 12 && age <= 100;
       }, "Age must be between 12 and 100 years"),
     termsAccepted: z.literal(true, {
-      errorMap: () => ({ message: "You must accept the terms and conditions" }),
+      message: "You must accept the terms and conditions",
     }),
   })
   .refine((data) => data.password === data.confirmPassword, {
@@ -673,7 +673,7 @@ export const CreateNotificationSchema = z.object({
     "BIRTHDAY",
     "MAINTENANCE_ALERT",
   ]),
-  data: z.record(z.string()).optional(),
+  data: z.record(z.string(), z.string()).optional(),
   sendEmail: z.boolean().default(false),
   sendWhatsApp: z.boolean().default(false),
   sendPush: z.boolean().default(true),
@@ -731,14 +731,14 @@ export const ClientErrorLogSchema = z.object({
   errorName: z.string().max(120).optional(),
   errorMessage: z.string().max(1000).optional(),
   stack: z.string().max(4000).optional(),
-  context: z.record(z.unknown()).optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const ImportConfigSchema = z.object({
   entity: z.enum(["MEMBERS", "PAYMENTS", "ATTENDANCE", "INVENTORY", "EQUIPMENT"]),
   fileType: z.enum(["CSV", "EXCEL"]),
   skipHeader: z.boolean().default(true),
-  columnMapping: z.record(z.string()).optional(),
+  columnMapping: z.record(z.string(), z.string()).optional(),
   updateExisting: z.boolean().default(false),
 });
 
@@ -754,7 +754,7 @@ export const ExportConfigSchema = z.object({
     "ANALYTICS",
   ]),
   format: z.enum(["CSV", "EXCEL", "PDF"]),
-  filters: z.record(z.unknown()).optional(),
+  filters: z.record(z.string(), z.unknown()).optional(),
   dateRange: DateRangeSchema.optional(),
   columns: z.array(z.string()).optional(),
   sortBy: z.string().optional(),

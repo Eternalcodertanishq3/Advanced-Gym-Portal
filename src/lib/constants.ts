@@ -907,15 +907,17 @@ export const SECURITY = {
   DEFAULT_TEMP_PASSWORD: () => {
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*";
     const length = 14;
-    const randomValues = new Uint32Array(length);
-    if (typeof globalThis !== "undefined" && globalThis.crypto?.getRandomValues) {
-      globalThis.crypto.getRandomValues(randomValues);
-    } else {
+    if (typeof globalThis === "undefined" || !globalThis.crypto?.getRandomValues) {
       throw new Error("Secure cryptographic RNG unavailable");
     }
+    const maxUnbiased = Math.floor(0x100000000 / chars.length) * chars.length;
+    const buf = new Uint32Array(1);
     let pwd = "";
-    for (let i = 0; i < length; i++) {
-      pwd += chars.charAt(randomValues[i] % chars.length);
+    while (pwd.length < length) {
+      globalThis.crypto.getRandomValues(buf);
+      if (buf[0] < maxUnbiased) {
+        pwd += chars.charAt(buf[0] % chars.length);
+      }
     }
     return pwd + "!Aa1";
   },

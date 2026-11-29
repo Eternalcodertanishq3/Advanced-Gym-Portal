@@ -1,23 +1,24 @@
 "use server";
 
-import { auth } from "@/auth";
+import { verifyActiveSession } from "@/lib/action-utils";
 import { prisma } from "@/lib/prisma";
 import { SECURITY } from "@/lib/constants";
+import { PasswordSchema } from "@/lib/validators";
 import { revalidatePath } from "next/cache";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 
 const profileSchema = z.object({
-  firstName: z.string().min(2, "First name must be at least 2 characters"),
-  lastName: z.string().min(2, "Last name must be at least 2 characters"),
-  email: z.string().email("Invalid email address"),
-  phone: z.string().optional().nullable(),
+  firstName: z.string().trim().min(2, "First name must be at least 2 characters").max(50),
+  lastName: z.string().trim().min(2, "Last name must be at least 2 characters").max(50),
+  email: z.string().trim().email("Invalid email address").toLowerCase(),
+  phone: z.string().trim().max(20).optional().nullable(),
 });
 
 const passwordSchema = z
   .object({
     currentPassword: z.string().min(1, "Current password is required"),
-    newPassword: z.string().min(8, "New password must be at least 8 characters"),
+    newPassword: PasswordSchema,
     confirmPassword: z.string().min(1, "Please confirm your new password"),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
@@ -26,8 +27,12 @@ const passwordSchema = z
   });
 
 export async function updateProfile(formData: FormData) {
-  const session = await auth();
-  if (!session?.user) return { error: "Unauthorized" };
+  let liveUser;
+  try {
+    liveUser = await verifyActiveSession();
+  } catch {
+    return { error: "Unauthorized" };
+  }
 
   const rawData = {
     firstName: formData.get("firstName"),
@@ -38,17 +43,33 @@ export async function updateProfile(formData: FormData) {
 
   const validated = profileSchema.safeParse(rawData);
   if (!validated.success) {
-    return { error: validated.error.errors[0].message };
+    return { error: validated.error.issues[0].message };
   }
 
   try {
+    const existing = await prisma.user.findUnique({
+      where: { id: liveUser.id },
+      select: { email: true },
+    });
+    if (!existing) return { error: "User not found" };
+
+    const emailChanged = existing.email.toLowerCase() !== validated.data.email.toLowerCase();
+
     await prisma.user.update({
-      where: { id: session.user.id },
-      data: validated.data,
+      where: { id: liveUser.id },
+      data: {
+        ...validated.data,
+        ...(emailChanged ? { emailVerified: null } : {}),
+      },
     });
 
     revalidatePath("/(dashboard)", "layout");
-    return { success: true, message: "Profile updated successfully" };
+    return {
+      success: true,
+      message: emailChanged
+        ? "Profile updated. Please verify your new email address."
+        : "Profile updated successfully",
+    };
   } catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
       return { error: "Email or phone already in use" };
@@ -58,21 +79,26 @@ export async function updateProfile(formData: FormData) {
 }
 
 export async function changePassword(formData: FormData) {
-  const session = await auth();
-  if (!session?.user) return { error: "Unauthorized" };
+  let liveUser;
+  try {
+    liveUser = await verifyActiveSession();
+  } catch {
+    return { error: "Unauthorized" };
+  }
 
   const rawData = Object.fromEntries(formData.entries());
   const validated = passwordSchema.safeParse(rawData);
 
   if (!validated.success) {
-    return { error: validated.error.errors[0].message };
+    return { error: validated.error.issues[0].message };
   }
 
   const { currentPassword, newPassword } = validated.data;
 
   try {
     const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
+      select: { id: true, password: true },
     });
 
     if (!user) return { error: "User not found" };
@@ -89,23 +115,27 @@ export async function changePassword(formData: FormData) {
     const hashedPassword = await bcrypt.hash(newPassword, SECURITY.BCRYPT_ROUNDS);
 
     await prisma.user.update({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
       data: { password: hashedPassword },
     });
 
     return { success: true, message: "Password changed successfully" };
-  } catch (error) {
+  } catch {
     return { error: "Failed to change password" };
   }
 }
 
 export async function requestAccountDeletion() {
-  const session = await auth();
-  if (!session?.user) return { error: "Unauthorized" };
+  let liveUser;
+  try {
+    liveUser = await verifyActiveSession();
+  } catch {
+    return { error: "Unauthorized" };
+  }
 
   try {
     const member = await prisma.member.findFirst({
-      where: { userId: session.user.id },
+      where: { userId: liveUser.id },
       include: {
         subscription: true,
       },
@@ -115,7 +145,7 @@ export async function requestAccountDeletion() {
       member && member.subscription && member.subscription.status === "ACTIVE";
 
     await prisma.user.update({
-      where: { id: session.user.id },
+      where: { id: liveUser.id },
       data: {
         deletionRequested: true,
         deletionRequestedAt: new Date(),

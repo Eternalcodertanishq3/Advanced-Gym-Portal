@@ -35,7 +35,12 @@ export const DunningService = {
         where: { id: subscriptionId },
         select: { tenantId: true },
       });
-      tenantId = subLookup?.tenantId || "SUPER_ADMIN_BYPASS";
+      tenantId = subLookup?.tenantId || undefined;
+    }
+
+    if (!tenantId) {
+      logger.error("Tenant context missing for dunning event", undefined, { subscriptionId });
+      return { success: false as const, error: "Tenant context missing for subscription" };
     }
 
     const { withTenantRLS } = await import("@/lib/rls");
@@ -121,7 +126,12 @@ export const DunningService = {
         where: { id: subscriptionId },
         select: { tenantId: true },
       });
-      tenantId = subLookup?.tenantId || "SUPER_ADMIN_BYPASS";
+      tenantId = subLookup?.tenantId || undefined;
+    }
+
+    if (!tenantId) {
+      logger.error("Tenant context missing for dunning event", undefined, { subscriptionId });
+      return { success: false as const, error: "Tenant context missing for subscription" };
     }
 
     const { withTenantRLS } = await import("@/lib/rls");
@@ -200,47 +210,81 @@ export const DunningService = {
   },
 
   /**
-   * Suspends overdue subscriptions whose grace period (e.g. 7 days) has expired in bounded batches
+   * Suspends overdue subscriptions whose grace period (e.g. 7 days) has expired in bounded batches.
+   * Uses the earliest active PAYMENT_DUE notification timestamp (or subscription endDate) rather than mutable updatedAt.
    */
   async processOverdueSuspensions(gracePeriodDays = 7) {
     const cutoffDate = new Date(Date.now() - gracePeriodDays * 24 * 60 * 60 * 1000);
     const { withTenantRLS } = await import("@/lib/rls");
     const BATCH_SIZE = 250;
     let suspendedCount = 0;
+    let cursorId: string | undefined;
 
     while (true) {
-      const batchResult = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
-        const expiredSubs = await tx.subscription.findMany({
+      const batchOutcome = await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
+        const graceSubs = await tx.subscription.findMany({
           where: {
             status: "GRACE",
-            updatedAt: { lte: cutoffDate },
           },
+          orderBy: { id: "asc" },
+          ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
           take: BATCH_SIZE,
-          select: { id: true, memberId: true },
+          select: { id: true, memberId: true, endDate: true, updatedAt: true },
         });
 
-        if (expiredSubs.length === 0) return 0;
-
-        const subIds = expiredSubs.map((s: { id: string }) => s.id);
-        const memberIds = expiredSubs.map((s: { memberId: string }) => s.memberId).filter(Boolean);
-
-        await tx.subscription.updateMany({
-          where: { id: { in: subIds } },
-          data: { status: "CANCELLED" },
-        });
-
-        if (memberIds.length > 0) {
-          await tx.member.updateMany({
-            where: { id: { in: memberIds } },
-            data: { status: "FROZEN" },
-          });
+        if (graceSubs.length === 0) {
+          return { processed: 0, suspended: 0, nextCursor: undefined as string | undefined };
         }
 
-        return expiredSubs.length;
+        const memberIds = graceSubs.map((s) => s.memberId).filter(Boolean);
+        const dueNotifs = await tx.notification.findMany({
+          where: {
+            memberId: { in: memberIds },
+            type: "PAYMENT_DUE",
+          },
+          orderBy: { createdAt: "desc" },
+          select: { memberId: true, createdAt: true },
+        });
+
+        const latestDueByMember = new Map<string, Date>();
+        for (const n of dueNotifs) {
+          if (n.memberId && !latestDueByMember.has(n.memberId)) {
+            latestDueByMember.set(n.memberId, n.createdAt);
+          }
+        }
+
+        const expiredSubs = graceSubs.filter((sub) => {
+          const graceStart = latestDueByMember.get(sub.memberId) ?? sub.endDate ?? sub.updatedAt;
+          return graceStart <= cutoffDate;
+        });
+
+        if (expiredSubs.length > 0) {
+          const subIds = expiredSubs.map((s) => s.id);
+          const expiredMemberIds = expiredSubs.map((s) => s.memberId).filter(Boolean);
+
+          await tx.subscription.updateMany({
+            where: { id: { in: subIds } },
+            data: { status: "CANCELLED" },
+          });
+
+          if (expiredMemberIds.length > 0) {
+            await tx.member.updateMany({
+              where: { id: { in: expiredMemberIds } },
+              data: { status: "FROZEN" },
+            });
+          }
+        }
+
+        return {
+          processed: graceSubs.length,
+          suspended: expiredSubs.length,
+          nextCursor: graceSubs[graceSubs.length - 1].id,
+        };
       });
 
-      suspendedCount += batchResult;
-      if (batchResult < BATCH_SIZE) break;
+      suspendedCount += batchOutcome.suspended;
+      cursorId = batchOutcome.nextCursor;
+      if (batchOutcome.processed < BATCH_SIZE || !cursorId) break;
     }
 
     return { suspendedCount };

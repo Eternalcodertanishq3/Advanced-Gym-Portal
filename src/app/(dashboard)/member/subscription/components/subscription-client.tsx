@@ -53,57 +53,176 @@ export function MemberSubscriptionClient({ subscription, payments }: Props) {
       receiptEl.style.color = "#111827";
       receiptEl.style.fontFamily = "sans-serif";
 
-      receiptEl.innerHTML = `
-        <div style="border: 2px solid #E85D26; padding: 40px; border-radius: 20px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #f3f4f6; padding-bottom: 30px; margin-bottom: 40px;">
-            <div>
-              <h1 style="color: #E85D26; margin: 0; font-size: 32px; letter-spacing: -1px;">EAGLE GYM</h1>
-              <p style="color: #6b7280; margin: 5px 0 0 0; font-size: 14px; font-weight: 600; text-transform: uppercase;">Official Payment Receipt</p>
-            </div>
-            <div style="text-align: right;">
-              <p style="margin: 0; font-weight: 700; font-size: 16px;">Receipt #: ${payment.receiptNo || "REC-" + payment.id.slice(0, 8)}</p>
-              <p style="margin: 5px 0 0 0; color: #6b7280; font-size: 14px;">Date: ${new Date(payment.createdAt).toLocaleDateString()}</p>
-            </div>
-          </div>
+      const appendTextEl = (
+        parent: HTMLElement,
+        tag: keyof HTMLElementTagNameMap,
+        text: string,
+        styles: Partial<CSSStyleDeclaration> = {},
+      ) => {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        Object.assign(el.style, styles);
+        parent.appendChild(el);
+        return el;
+      };
 
-          <div style="margin-bottom: 40px;">
-            <p style="color: #6b7280; text-transform: uppercase; font-size: 12px; font-weight: 700; margin-bottom: 15px;">Billed To</p>
-            <p style="margin: 0; font-size: 18px; font-weight: 700;">${subscription.member?.user?.firstName || "Valued Member"}</p>
-            <p style="margin: 5px 0 0 0; color: #4b5563;">Membership ID: ${subscription.memberId}</p>
-          </div>
+      const card = document.createElement("div");
+      card.style.border = "2px solid #E85D26";
+      card.style.padding = "40px";
+      card.style.borderRadius = "20px";
 
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 40px;">
-            <thead>
-              <tr style="border-bottom: 2px solid #f3f4f6;">
-                <th style="text-align: left; padding: 15px 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Description</th>
-                <th style="text-align: right; padding: 15px 0; color: #6b7280; font-size: 12px; text-transform: uppercase;">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td style="padding: 20px 0; font-weight: 600;">${payment.description || "Gym Membership Subscription"}</td>
-                <td style="padding: 20px 0; text-align: right; font-weight: 700; font-size: 18px;">₹${payment.amount}</td>
-              </tr>
-            </tbody>
-          </table>
+      const header = document.createElement("div");
+      header.style.display = "flex";
+      header.style.justifyContent = "space-between";
+      header.style.alignItems = "center";
+      header.style.borderBottom = "2px solid #f3f4f6";
+      header.style.paddingBottom = "30px";
+      header.style.marginBottom = "40px";
 
-          <div style="background-color: #f9fafb; padding: 30px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center;">
-            <div>
-              <p style="margin: 0; color: #6b7280; font-size: 14px;">Payment Method</p>
-              <p style="margin: 5px 0 0 0; font-weight: 700; text-transform: uppercase;">${payment.method}</p>
-            </div>
-            <div style="text-align: right;">
-              <p style="margin: 0; color: #6b7280; font-size: 14px;">Total Paid</p>
-              <p style="margin: 5px 0 0 0; color: #E85D26; font-size: 28px; font-weight: 800;">₹${payment.amount}</p>
-            </div>
-          </div>
+      const brandCol = document.createElement("div");
+      appendTextEl(brandCol, "h1", "EAGLE GYM", {
+        color: "#E85D26",
+        margin: "0",
+        fontSize: "32px",
+        letterSpacing: "-1px",
+      });
+      appendTextEl(brandCol, "p", "Official Payment Receipt", {
+        color: "#6b7280",
+        margin: "5px 0 0 0",
+        fontSize: "14px",
+        fontWeight: "600",
+        textTransform: "uppercase",
+      });
 
-          <div style="margin-top: 60px; text-align: center; border-top: 1px solid #f3f4f6; padding-top: 30px;">
-            <p style="color: #6b7280; font-size: 14px; margin: 0;">Thank you for being part of Eagle Gym!</p>
-            <p style="color: #9ca3af; font-size: 12px; margin: 5px 0 0 0;">This is a computer-generated receipt.</p>
-          </div>
-        </div>
-      `;
+      const metaCol = document.createElement("div");
+      metaCol.style.textAlign = "right";
+      appendTextEl(
+        metaCol,
+        "p",
+        `Receipt #: ${payment.receiptNo || "REC-" + String(payment.id || "").slice(0, 8)}`,
+        { margin: "0", fontWeight: "700", fontSize: "16px" },
+      );
+      appendTextEl(metaCol, "p", `Date: ${new Date(payment.createdAt).toLocaleDateString()}`, {
+        margin: "5px 0 0 0",
+        color: "#6b7280",
+        fontSize: "14px",
+      });
+
+      header.append(brandCol, metaCol);
+
+      const billedTo = document.createElement("div");
+      billedTo.style.marginBottom = "40px";
+      appendTextEl(billedTo, "p", "Billed To", {
+        color: "#6b7280",
+        textTransform: "uppercase",
+        fontSize: "12px",
+        fontWeight: "700",
+        marginBottom: "15px",
+      });
+      appendTextEl(
+        billedTo,
+        "p",
+        String(subscription?.member?.user?.firstName || "Valued Member"),
+        { margin: "0", fontSize: "18px", fontWeight: "700" },
+      );
+      appendTextEl(billedTo, "p", `Membership ID: ${String(subscription?.memberId || "")}`, {
+        margin: "5px 0 0 0",
+        color: "#4b5563",
+      });
+
+      const table = document.createElement("table");
+      table.style.width = "100%";
+      table.style.borderCollapse = "collapse";
+      table.style.marginBottom = "40px";
+
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      headRow.style.borderBottom = "2px solid #f3f4f6";
+      appendTextEl(headRow, "th", "Description", {
+        textAlign: "left",
+        padding: "15px 0",
+        color: "#6b7280",
+        fontSize: "12px",
+        textTransform: "uppercase",
+      });
+      appendTextEl(headRow, "th", "Amount", {
+        textAlign: "right",
+        padding: "15px 0",
+        color: "#6b7280",
+        fontSize: "12px",
+        textTransform: "uppercase",
+      });
+      thead.appendChild(headRow);
+
+      const tbody = document.createElement("tbody");
+      const bodyRow = document.createElement("tr");
+      appendTextEl(bodyRow, "td", String(payment.description || "Gym Membership Subscription"), {
+        padding: "20px 0",
+        fontWeight: "600",
+      });
+      appendTextEl(bodyRow, "td", `₹${String(payment.amount ?? 0)}`, {
+        padding: "20px 0",
+        textAlign: "right",
+        fontWeight: "700",
+        fontSize: "18px",
+      });
+      tbody.appendChild(bodyRow);
+      table.append(thead, tbody);
+
+      const summary = document.createElement("div");
+      summary.style.backgroundColor = "#f9fafb";
+      summary.style.padding = "30px";
+      summary.style.borderRadius = "12px";
+      summary.style.display = "flex";
+      summary.style.justifyContent = "space-between";
+      summary.style.alignItems = "center";
+
+      const methodCol = document.createElement("div");
+      appendTextEl(methodCol, "p", "Payment Method", {
+        margin: "0",
+        color: "#6b7280",
+        fontSize: "14px",
+      });
+      appendTextEl(methodCol, "p", String(payment.method || "N/A"), {
+        margin: "5px 0 0 0",
+        fontWeight: "700",
+        textTransform: "uppercase",
+      });
+
+      const totalCol = document.createElement("div");
+      totalCol.style.textAlign = "right";
+      appendTextEl(totalCol, "p", "Total Paid", {
+        margin: "0",
+        color: "#6b7280",
+        fontSize: "14px",
+      });
+      appendTextEl(totalCol, "p", `₹${String(payment.amount ?? 0)}`, {
+        margin: "5px 0 0 0",
+        color: "#E85D26",
+        fontSize: "28px",
+        fontWeight: "800",
+      });
+
+      summary.append(methodCol, totalCol);
+
+      const footer = document.createElement("div");
+      footer.style.marginTop = "60px";
+      footer.style.textAlign = "center";
+      footer.style.borderTop = "1px solid #f3f4f6";
+      footer.style.paddingTop = "30px";
+      appendTextEl(footer, "p", "Thank you for being part of Eagle Gym!", {
+        color: "#6b7280",
+        fontSize: "14px",
+        margin: "0",
+      });
+      appendTextEl(footer, "p", "This is a computer-generated receipt.", {
+        color: "#9ca3af",
+        fontSize: "12px",
+        margin: "5px 0 0 0",
+      });
+
+      card.append(header, billedTo, table, summary, footer);
+      receiptEl.appendChild(card);
 
       document.body.appendChild(receiptEl);
 

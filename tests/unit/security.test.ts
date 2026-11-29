@@ -25,7 +25,7 @@ describe("Security Hardening Unit Tests", () => {
       const result = PasswordSchema.safeParse("gymflow@secure123!");
       expect(result.success).toBe(false);
       if (!result.success) {
-        expect(result.error.errors[0].message).toBe("Password must contain at least one uppercase letter");
+        expect(result.error.issues[0].message).toBe("Password must contain at least one uppercase letter");
       }
     });
 
@@ -33,7 +33,7 @@ describe("Security Hardening Unit Tests", () => {
       const result = PasswordSchema.safeParse("GymFlowSecure123");
       expect(result.success).toBe(false);
       if (!result.success) {
-        expect(result.error.errors[0].message).toBe("Password must contain at least one special character");
+        expect(result.error.issues[0].message).toBe("Password must contain at least one special character");
       }
     });
 
@@ -41,7 +41,7 @@ describe("Security Hardening Unit Tests", () => {
       const result = PasswordSchema.safeParse("G@1s");
       expect(result.success).toBe(false);
       if (!result.success) {
-        expect(result.error.errors[0].message).toBe("Password must be at least 8 characters");
+        expect(result.error.issues[0].message).toBe("Password must be at least 8 characters");
       }
     });
   });

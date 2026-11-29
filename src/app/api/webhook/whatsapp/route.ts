@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractClientIp, readBoundedText } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 import crypto from "crypto";
 
@@ -19,8 +20,7 @@ function safeCompare(a: string, b: string): boolean {
  * Verification handler for Meta Webhook subscription validation.
  */
 export async function GET(req: Request) {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+  const ip = extractClientIp(req.headers);
   const limiter = await rateLimit(`api:webhook:whatsapp:get:${ip}`, 30, 60);
   if (!limiter.success) {
     return new Response("Rate limit exceeded", { status: 429 });
@@ -38,7 +38,13 @@ export async function GET(req: Request) {
   }
 
   if (mode === "subscribe" && token && safeCompare(token, verifyToken)) {
-    return new Response(challenge || "", { status: 200 });
+    return new Response(challenge || "", {
+      status: 200,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }
 
   console.warn("WhatsApp Webhook verification failed. Invalid token.");
@@ -50,31 +56,19 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+    const ip = extractClientIp(req.headers);
     const limiter = await rateLimit(`api:webhook:whatsapp:${ip}`, 120, 60);
     if (!limiter.success) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
 
-    const contentLength = Number(req.headers.get("content-length") || "0");
-    if (contentLength > MAX_WEBHOOK_BYTES) {
-      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
-    }
-
-    const rawBody = await req.text();
-    if (rawBody.length > MAX_WEBHOOK_BYTES) {
-      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
-    }
-
-    const signature = req.headers.get("x-hub-signature-256");
     const appSecret = process.env.WHATSAPP_APP_SECRET;
-
     if (!appSecret) {
       console.error("CRITICAL: WHATSAPP_APP_SECRET is not configured.");
       return NextResponse.json({ error: "Configuration error" }, { status: 500 });
     }
 
+    const signature = req.headers.get("x-hub-signature-256");
     if (!signature) {
       return NextResponse.json({ error: "Missing webhook signature header" }, { status: 400 });
     }
@@ -82,6 +76,11 @@ export async function POST(req: Request) {
     const elements = signature.split("=");
     if (elements.length !== 2 || elements[0] !== "sha256" || !/^[a-f0-9]{64}$/i.test(elements[1])) {
       return NextResponse.json({ error: "Invalid webhook signature format" }, { status: 400 });
+    }
+
+    const rawBody = await readBoundedText(req, MAX_WEBHOOK_BYTES);
+    if (rawBody === null) {
+      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
     }
 
     const signatureHash = elements[1].toLowerCase();
@@ -92,10 +91,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Signature verification failed" }, { status: 401 });
     }
 
-    const payload = JSON.parse(rawBody);
+    let payload: any;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
 
     // Handle incoming messages without logging sensitive PII
-    if (payload.object === "whatsapp_business_account") {
+    if (payload?.object === "whatsapp_business_account") {
       const entry = payload.entry?.[0];
       const changes = entry?.changes?.[0];
       const value = changes?.value;

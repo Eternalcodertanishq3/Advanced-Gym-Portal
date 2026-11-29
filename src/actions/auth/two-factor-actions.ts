@@ -2,7 +2,12 @@
 
 import { prisma } from "@/lib/prisma";
 import { NotificationService } from "@/lib/notification-service";
-import { signHmacToken, verifyHmacToken, verifyActiveSession } from "@/lib/action-utils";
+import {
+  signHmacToken,
+  verifyHmacToken,
+  verifyActiveSession,
+  getRequestClientIp,
+} from "@/lib/action-utils";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { cookies } from "next/headers";
@@ -44,9 +49,13 @@ export async function check2FARequired(emailInput: string, passwordInput: string
     }
 
     const email = emailInput.trim().toLowerCase();
+    const clientIp = await getRequestClientIp();
 
-    const rl = await rateLimit(`2fa_check:${email}`, 5, 60);
-    if (!rl.success) {
+    const [ipEmailRl, emailRl] = await Promise.all([
+      rateLimit(`2fa_check:${email}:${clientIp}`, 5, 60, { failClosed: true }),
+      rateLimit(`2fa_check_email:${email}`, 20, 600, { failClosed: true }),
+    ]);
+    if (!ipEmailRl.success || !emailRl.success) {
       return { success: false, error: "Too many attempts. Please try again later." };
     }
 
@@ -143,8 +152,12 @@ export async function verify2FAOtp(emailInput: string, otpInput: string) {
       return { success: false, error: "Verification code must be 6 digits." };
     }
 
-    const rl = await rateLimit(`2fa_verify:${email}`, 5, 300);
-    if (!rl.success) {
+    const clientIp = await getRequestClientIp();
+    const [ipEmailRl, emailRl] = await Promise.all([
+      rateLimit(`2fa_verify:${email}:${clientIp}`, 5, 300, { failClosed: true }),
+      rateLimit(`2fa_verify_email:${email}`, 20, 900, { failClosed: true }),
+    ]);
+    if (!ipEmailRl.success || !emailRl.success) {
       return { success: false, error: "Too many verification attempts. Please wait 5 minutes." };
     }
 
@@ -183,8 +196,9 @@ export async function verify2FAOtp(emailInput: string, otpInput: string) {
     const incomingHash = hashOtp(cleanedOtp);
     if (!timingSafeHexEqual(storedHash, incomingHash)) {
       const nextAttempts = attempts + 1;
-      await prisma.user.update({
-        where: { id: user.id },
+      // Atomic Compare-And-Swap increment so concurrent OTP guesses cannot race past MAX_OTP_ATTEMPTS
+      await prisma.user.updateMany({
+        where: { id: user.id, twoFactorCode: `${storedHash}:${attempts}` },
         data:
           nextAttempts >= MAX_OTP_ATTEMPTS
             ? { twoFactorCode: null, twoFactorExpires: null }
@@ -197,13 +211,16 @@ export async function verify2FAOtp(emailInput: string, otpInput: string) {
     const nonce = crypto.randomBytes(32).toString("hex");
     const nonceHash = hashOtp(nonce);
 
-    await prisma.user.update({
-      where: { id: user.id },
+    const claimed = await prisma.user.updateMany({
+      where: { id: user.id, twoFactorCode: `${storedHash}:${attempts}` },
       data: {
         twoFactorCode: `verified:${nonceHash}`,
         twoFactorExpires: new Date(Date.now() + 120000),
       },
     });
+    if (claimed.count !== 1) {
+      return { success: false, error: "Verification conflict. Please request a new code." };
+    }
 
     const verificationToken = signHmacToken(
       { userId: user.id, email: user.email, nonce },

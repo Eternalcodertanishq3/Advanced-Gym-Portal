@@ -33,8 +33,8 @@ const formSchema = z.object({
   email: z.string().email("Invalid email address."),
   phone: z.string().min(10, "Phone number must be at least 10 digits."),
   specialization: z.string().min(2, "Specialization is required."),
-  experience: z.coerce.number().min(0, "Experience must be 0 or more."),
-  salary: z.coerce.number().min(0, "Salary must be 0 or more."),
+  experience: z.coerce.number<number>().min(0, "Experience must be 0 or more."),
+  salary: z.coerce.number<number>().min(0, "Salary must be 0 or more."),
 });
 
 export default function EditTrainerPage() {

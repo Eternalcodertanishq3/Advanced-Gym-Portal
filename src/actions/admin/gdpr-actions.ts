@@ -1,7 +1,7 @@
 "use server";
 
-import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { serializeData } from "@/lib/utils";
 import crypto from "crypto";
 import { revalidatePath } from "next/cache";
@@ -15,60 +15,58 @@ import { revalidatePath } from "next/cache";
  * 1-Click Data Portability Export: Exports all personal records for a member
  */
 export async function exportMemberData(memberId: string) {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { success: false, error: "Unauthorized access" };
-  }
-
   try {
-    const member = await prisma.member.findUnique({
-      where: { id: memberId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            tenantId: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            phone: true,
-            role: true,
-            status: true,
-            createdAt: true,
+    const ctx = await requireActionContext(["MEMBER", "ADMIN", "SUPER_ADMIN"]);
+
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findUnique({
+        where: { id: memberId },
+        include: {
+          user: {
+            select: {
+              id: true,
+              tenantId: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+              phone: true,
+              role: true,
+              status: true,
+              createdAt: true,
+            },
           },
+          subscription: {
+            include: { plan: true },
+          },
+          payments: {
+            orderBy: { createdAt: "desc" },
+            take: 100,
+          },
+          attendance: {
+            take: 100,
+            orderBy: { date: "desc" },
+          },
+          classBookings: {
+            include: { schedule: { include: { class: true } } },
+            take: 100,
+          },
+          dietPlans: true,
+          workoutPlans: true,
         },
-        subscription: {
-          include: { plan: true },
-        },
-        payments: {
-          orderBy: { createdAt: "desc" },
-          take: 100,
-        },
-        attendance: {
-          take: 100,
-          orderBy: { date: "desc" },
-        },
-        classBookings: {
-          include: { schedule: { include: { class: true } } },
-          take: 100,
-        },
-        dietPlans: true,
-        workoutPlans: true,
-      },
-    });
+      }),
+    );
 
     if (!member) return { success: false, error: "Member profile not found" };
 
-    const isOwner = member.userId === session.user.id;
-    const isAdmin = session.user.role === "ADMIN" || session.user.role === "SUPER_ADMIN";
+    const isOwner = member.userId === ctx.userId;
+    const isAdmin = ctx.role === "ADMIN" || ctx.role === "SUPER_ADMIN";
     if (!isOwner && !isAdmin) {
       return { success: false, error: "Unauthorized access" };
     }
     if (
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.tenantId &&
-      member.user.tenantId &&
-      member.user.tenantId !== session.user.tenantId
+      ctx.role !== "SUPER_ADMIN" &&
+      member.tenantId !== ctx.tenantId &&
+      member.user.tenantId !== ctx.tenantId
     ) {
       return { success: false, error: "Forbidden: Cross-tenant export denied" };
     }
@@ -93,22 +91,24 @@ export async function exportMemberData(memberId: string) {
  * Right-to-be-Forgotten: Irreversibly scrubs PII while preserving financial totals for accounting
  */
 export async function anonymizeMemberData(memberId: string) {
-  const session = await auth();
-  if (!session?.user || (session.user.role !== "ADMIN" && session.user.role !== "SUPER_ADMIN")) {
-    return { success: false, error: "Unauthorized access" };
-  }
-
   try {
-    const tenantId = session.user.tenantId;
-    const { withTenantRLS } = await import("@/lib/rls");
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    const tenantId = ctx.tenantId;
 
-    const result = await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
+    const result = await withTenantRLS(ctx.rlsScope, async (tx) => {
       const member = await tx.member.findFirst({
         where: {
           id: memberId,
-          ...(session.user.role !== "SUPER_ADMIN" && tenantId ? { tenantId } : {}),
+          ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: tenantId! } : {}),
         },
-        include: { user: true },
+        include: {
+          user: {
+            select: {
+              id: true,
+              tenantId: true,
+            },
+          },
+        },
       });
 
       if (!member) throw new Error("Member not found");
@@ -151,7 +151,8 @@ export async function anonymizeMemberData(memberId: string) {
       // 3. Record Audit Log for regulatory compliance
       await tx.auditLog.create({
         data: {
-          userId: session.user.id,
+          userId: ctx.userId,
+          tenantId: member.tenantId || tenantId,
           action: "DELETE",
           entityType: "MEMBER_GDPR_ERASURE",
           entityId: memberId,
@@ -182,29 +183,28 @@ export async function anonymizeMemberData(memberId: string) {
  * 1-Click Tenant Data Export for Gym Owners
  */
 export async function exportTenantData(tenantId: string) {
-  const session = await auth();
-  if (
-    !session?.user ||
-    (session.user.role !== "SUPER_ADMIN" && session.user.tenantId !== tenantId)
-  ) {
-    return { success: false, error: "Unauthorized" };
-  }
-
   try {
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
-        branches: true,
-        plans: true,
-        _count: {
-          select: {
-            users: true,
-            payments: true,
-            attendance: true,
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    if (ctx.role !== "SUPER_ADMIN" && ctx.tenantId !== tenantId) {
+      return { success: false, error: "Unauthorized" };
+    }
+
+    const tenant = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.tenant.findUnique({
+        where: { id: tenantId },
+        include: {
+          branches: true,
+          plans: true,
+          _count: {
+            select: {
+              users: true,
+              payments: true,
+              attendance: true,
+            },
           },
         },
-      },
-    });
+      }),
+    );
 
     if (!tenant) return { success: false, error: "Tenant not found" };
 

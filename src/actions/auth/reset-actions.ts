@@ -13,7 +13,7 @@ export async function resetInitialPassword(newPassword: string) {
 
     const parsed = PasswordSchema.safeParse(newPassword);
     if (!parsed.success) {
-      return { success: false, error: parsed.error.errors[0].message };
+      return { success: false, error: parsed.error.issues[0].message };
     }
 
     const dbUser = await prisma.user.findUnique({

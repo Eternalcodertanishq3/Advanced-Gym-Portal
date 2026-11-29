@@ -1,7 +1,8 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext, recordAudit } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 
 /**
@@ -13,36 +14,23 @@ import { revalidatePath } from "next/cache";
  */
 export async function getCurrentTenantSubscription() {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { tenantId: true, role: true },
-    });
-
-    if (!user || !user.tenantId) {
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+    if (!ctx.tenantId) {
       return { success: false, error: "No tenant context associated with this user" };
     }
 
-    // Only Admin or Super Admin can manage Tenant subscriptions
-    const canManage = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-    if (!canManage) {
-      return { success: false, error: "Access denied. Only gym owners/admins can manage billing." };
-    }
-
-    const [tenant, plans] = await Promise.all([
-      prisma.tenant.findUnique({
-        where: { id: user.tenantId },
-        include: { saasPlan: true },
-      }),
-      prisma.saaSPlan.findMany({
-        where: { isActive: true },
-        orderBy: { price: "asc" },
-      }),
-    ]);
+    const [tenant, plans] = await withTenantRLS(ctx.rlsScope, async (tx) =>
+      Promise.all([
+        tx.tenant.findUnique({
+          where: { id: ctx.tenantId! },
+          include: { saasPlan: true },
+        }),
+        tx.saaSPlan.findMany({
+          where: { isActive: true },
+          orderBy: { price: "asc" },
+        }),
+      ]),
+    );
 
     if (!tenant) {
       return { success: false, error: "Tenant records not found" };
@@ -76,27 +64,23 @@ export async function getCurrentTenantSubscription() {
 }
 
 /**
- * 2. Upgrade or Downgrade SaaS Plan instantly (Self-Service)
+ * 2. Update SaaS Plan (restricted to SUPER_ADMIN direct override; tenant admins must use verified payment checkout)
  */
-export async function updateTenantSaaSPlan(targetPlanId: string) {
+export async function updateTenantSaaSPlan(targetPlanId: string, targetTenantId?: string) {
   try {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return { success: false, error: "Unauthorized" };
+    const ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
+
+    if (ctx.role !== "SUPER_ADMIN") {
+      return {
+        success: false,
+        error:
+          "Self-service plan activation without verified payment is disabled. Please complete SaaS billing checkout or contact support.",
+      };
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { tenantId: true, role: true },
-    });
-
-    if (!user || !user.tenantId) {
-      return { success: false, error: "No tenant context associated with this user" };
-    }
-
-    const canManage = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
-    if (!canManage) {
-      return { success: false, error: "Access denied. Only gym owners/admins can manage billing." };
+    const effectiveTenantId = targetTenantId || ctx.tenantId;
+    if (!effectiveTenantId) {
+      return { success: false, error: "Target tenant context is required" };
     }
 
     const plan = await prisma.saaSPlan.findUnique({
@@ -110,29 +94,27 @@ export async function updateTenantSaaSPlan(targetPlanId: string) {
     const expiryDate = new Date();
     expiryDate.setDate(expiryDate.getDate() + 30); // 30 days billing cycle
 
-    await prisma.tenant.update({
-      where: { id: user.tenantId },
-      data: {
-        saasPlanId: plan.id,
-        saasStatus: "ACTIVE",
-        saasExpiry: expiryDate,
-      },
+    await withTenantRLS("SUPER_ADMIN_BYPASS", async (tx) => {
+      await tx.tenant.update({
+        where: { id: effectiveTenantId },
+        data: {
+          saasPlanId: plan.id,
+          saasStatus: "ACTIVE",
+          saasExpiry: expiryDate,
+        },
+      });
     });
 
-    // Create a record of payment / log in audit list
-    await prisma.auditLog.create({
-      data: {
-        userId: session.user.id,
-        action: "UPGRADE",
-        entityType: "Tenant",
-        entityId: user.tenantId,
-        ipAddress: "127.0.0.1",
-        userAgent: "System Server Action",
-        newValue: {
-          planId: plan.id,
-          planName: plan.name,
-          price: plan.price.toString(),
-        },
+    await recordAudit({
+      userId: ctx.userId,
+      tenantId: effectiveTenantId,
+      action: "UPGRADE",
+      entityType: "Tenant",
+      entityId: effectiveTenantId,
+      newValue: {
+        planId: plan.id,
+        planName: plan.name,
+        price: plan.price.toString(),
       },
     });
 

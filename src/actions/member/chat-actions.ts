@@ -1,7 +1,7 @@
 "use server";
 
-import { auth } from "@/auth";
-import { prisma } from "@/lib/prisma";
+import { requireActionContext } from "@/lib/action-utils";
+import { withTenantRLS } from "@/lib/rls";
 import { revalidatePath } from "next/cache";
 import { triggerRealtimeEvent } from "@/lib/pusher-server";
 
@@ -9,59 +9,64 @@ import { triggerRealtimeEvent } from "@/lib/pusher-server";
  * Fetches messages for a specific conversation after verifying participation.
  */
 export async function getConversationMessages(conversationId: string) {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
   if (!conversationId) return { success: true, data: [] };
 
   try {
-    const conversation = await prisma.conversation.findUnique({
-      where: { id: conversationId },
-      select: { id: true, participantIds: true, tenantId: true },
-    });
+    const ctx = await requireActionContext();
 
-    if (!conversation) {
-      return { success: false, error: "Conversation not found" };
-    }
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const conversation = await tx.conversation.findUnique({
+        where: { id: conversationId },
+        select: { id: true, participantIds: true, tenantId: true },
+      });
 
-    if (
-      session.user.role !== "SUPER_ADMIN" &&
-      !conversation.participantIds.includes(session.user.id)
-    ) {
-      return { success: false, error: "Forbidden: Not a conversation participant" };
-    }
+      if (!conversation) {
+        return { error: "Conversation not found" as const };
+      }
 
-    const messages = await prisma.message.findMany({
-      where: { conversationId, deletedAt: null },
-      orderBy: { createdAt: "asc" },
-      take: 200,
-      include: {
-        sender: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            avatar: true,
+      if (
+        ctx.role !== "SUPER_ADMIN" &&
+        (!conversation.participantIds.includes(ctx.userId) ||
+          conversation.tenantId !== ctx.tenantId)
+      ) {
+        return { error: "Forbidden: Not a conversation participant" as const };
+      }
+
+      const messages = await tx.message.findMany({
+        where: { conversationId, deletedAt: null },
+        orderBy: { createdAt: "asc" },
+        take: 200,
+        include: {
+          sender: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              avatar: true,
+            },
           },
         },
-      },
-    });
+      });
 
-    // Mark messages as read
-    await prisma.message.updateMany({
-      where: {
-        conversationId,
-        receiverId: session.user.id,
-        readAt: null,
-      },
-      data: {
-        readAt: new Date(),
-        readBy: {
-          push: session.user.id,
+      await tx.message.updateMany({
+        where: {
+          conversationId,
+          receiverId: ctx.userId,
+          readAt: null,
         },
-      },
+        data: {
+          readAt: new Date(),
+          readBy: {
+            push: ctx.userId,
+          },
+        },
+      });
+
+      return { messages };
     });
 
-    return { success: true, data: messages };
+    if ("error" in outcome) return { success: false, error: outcome.error };
+    return { success: true, data: outcome.messages };
   } catch (error) {
     console.error("Failed to fetch messages:", error);
     return { success: false, error: "Database error" };
@@ -80,105 +85,116 @@ export async function sendMessage({
   content: string;
   conversationId?: string;
 }) {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: "Unauthorized" };
-
   const trimmedContent = content?.trim();
   if (!trimmedContent || trimmedContent.length > 4000) {
     return { success: false, error: "Message must be between 1 and 4000 characters" };
   }
 
   try {
-    const receiver = await prisma.user.findUnique({
-      where: { id: receiverId },
-      select: { id: true, tenantId: true, status: true, deletedAt: true },
-    });
+    const ctx = await requireActionContext();
 
-    if (!receiver || receiver.deletedAt || receiver.status !== "ACTIVE") {
-      return { success: false, error: "Recipient not found" };
-    }
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const [sender, receiver] = await Promise.all([
+        tx.user.findUnique({
+          where: { id: ctx.userId },
+          select: { firstName: true },
+        }),
+        tx.user.findUnique({
+          where: { id: receiverId },
+          select: { id: true, tenantId: true, status: true, deletedAt: true },
+        }),
+      ]);
 
-    if (
-      session.user.role !== "SUPER_ADMIN" &&
-      session.user.tenantId &&
-      receiver.tenantId &&
-      receiver.tenantId !== session.user.tenantId
-    ) {
-      return { success: false, error: "Forbidden: Cross-tenant messaging denied" };
-    }
-
-    let targetConversationId = conversationId || undefined;
-
-    if (targetConversationId) {
-      const existing = await prisma.conversation.findUnique({
-        where: { id: targetConversationId },
-        select: { id: true, participantIds: true },
-      });
-      if (!existing) {
-        return { success: false, error: "Conversation not found" };
+      if (!receiver || receiver.deletedAt || receiver.status !== "ACTIVE") {
+        return { error: "Recipient not found" as const };
       }
-      if (
-        !existing.participantIds.includes(session.user.id) ||
-        !existing.participantIds.includes(receiverId)
-      ) {
-        return { success: false, error: "Forbidden: Invalid conversation participants" };
-      }
-    } else {
-      const existingConversation = await prisma.conversation.findFirst({
-        where: {
-          participantIds: {
-            hasEvery: [session.user.id, receiverId],
-          },
-        },
-      });
 
-      if (existingConversation) {
-        targetConversationId = existingConversation.id;
+      if (ctx.role !== "SUPER_ADMIN" && receiver.tenantId !== ctx.tenantId) {
+        return { error: "Forbidden: Cross-tenant messaging denied" as const };
+      }
+
+      let targetConversationId = conversationId || undefined;
+
+      if (targetConversationId) {
+        const existing = await tx.conversation.findUnique({
+          where: { id: targetConversationId },
+          select: { id: true, participantIds: true, tenantId: true },
+        });
+        if (!existing) {
+          return { error: "Conversation not found" as const };
+        }
+        if (
+          !existing.participantIds.includes(ctx.userId) ||
+          !existing.participantIds.includes(receiverId) ||
+          (ctx.role !== "SUPER_ADMIN" && existing.tenantId !== ctx.tenantId)
+        ) {
+          return { error: "Forbidden: Invalid conversation participants" as const };
+        }
       } else {
-        const newConversation = await prisma.conversation.create({
-          data: {
-            participantIds: [session.user.id, receiverId],
-            tenantId: session.user.tenantId || receiver.tenantId || null,
+        const existingConversation = await tx.conversation.findFirst({
+          where: {
+            ...(ctx.role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {}),
+            participantIds: {
+              hasEvery: [ctx.userId, receiverId],
+            },
           },
         });
-        targetConversationId = newConversation.id;
-      }
-    }
 
-    const [message] = await prisma.$transaction([
-      prisma.message.create({
+        if (existingConversation) {
+          targetConversationId = existingConversation.id;
+        } else {
+          const newConversation = await tx.conversation.create({
+            data: {
+              participantIds: [ctx.userId, receiverId],
+              tenantId: ctx.tenantId || receiver.tenantId || null,
+            },
+          });
+          targetConversationId = newConversation.id;
+        }
+      }
+
+      const message = await tx.message.create({
         data: {
           conversationId: targetConversationId,
-          senderId: session.user.id,
+          senderId: ctx.userId,
           receiverId,
+          tenantId: ctx.tenantId || receiver.tenantId || null,
           content: trimmedContent,
         },
-      }),
-      prisma.conversation.update({
+      });
+      await tx.conversation.update({
         where: { id: targetConversationId },
         data: { updatedAt: new Date() },
-      }),
-    ]);
+      });
+
+      return {
+        message,
+        targetConversationId,
+        senderFirstName: sender?.firstName || "Member",
+      };
+    });
+
+    if ("error" in outcome) return { success: false, error: outcome.error };
 
     await triggerRealtimeEvent(`private-user-${receiverId}`, "message:new", {
-      id: message.id,
-      conversationId: targetConversationId,
-      senderId: session.user.id,
+      id: outcome.message.id,
+      conversationId: outcome.targetConversationId,
+      senderId: ctx.userId,
       receiverId,
-      content: message.content,
-      createdAt: message.createdAt.toISOString(),
+      content: outcome.message.content,
+      createdAt: outcome.message.createdAt.toISOString(),
     });
 
     await triggerRealtimeEvent(`private-user-${receiverId}`, "notification", {
-      id: `msg-${message.id}`,
-      title: `New message from ${session.user.firstName || "Member"}`,
+      id: `msg-${outcome.message.id}`,
+      title: `New message from ${outcome.senderFirstName}`,
       body: trimmedContent.slice(0, 120),
       type: "MESSAGE",
-      createdAt: message.createdAt.toISOString(),
+      createdAt: outcome.message.createdAt.toISOString(),
     });
 
     revalidatePath("/member/messages");
-    return { success: true, data: message };
+    return { success: true, data: outcome.message };
   } catch (error) {
     console.error("Failed to send message:", error);
     return { success: false, error: "Database error" };

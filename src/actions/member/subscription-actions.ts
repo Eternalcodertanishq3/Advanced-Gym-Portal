@@ -1,7 +1,6 @@
 "use server";
 
-import prisma from "@/lib/prisma";
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
 import { revalidatePath } from "next/cache";
 import { serializeData } from "@/lib/utils";
 import { withTenantRLS } from "@/lib/rls";
@@ -19,64 +18,59 @@ export async function subscribeToPlan({
   paymentMethod?: string;
   branchId?: string;
 }) {
-  const session = await auth();
-  if (!session?.user?.id || session.user.role !== "MEMBER") {
-    return { success: false, error: "Only members can subscribe to plans." };
-  }
-
   try {
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        user: { select: { branchId: true, tenantId: true } },
-        subscription: { select: { id: true, status: true, endDate: true } },
-      },
-    });
+    const ctx = await requireActionContext(["MEMBER"]);
+    const tenantId = ctx.tenantId!;
 
-    if (!member) {
-      return { success: false, error: "Member profile not found." };
-    }
+    const outcome = await withTenantRLS(ctx.rlsScope, async (tx) => {
+      const member = await tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId },
+        include: {
+          user: { select: { branchId: true, tenantId: true } },
+          subscription: { select: { id: true, status: true, endDate: true } },
+        },
+      });
 
-    const tenantId = session.user.tenantId || member.user.tenantId || null;
+      if (!member) {
+        return { error: "Member profile not found." as const };
+      }
 
-    // Rule 4: Block early renewals when > 30 days remain on an active subscription
-    if (member.subscription && member.subscription.status === "ACTIVE") {
-      const now = new Date();
-      const end = new Date(member.subscription.endDate);
-      if (end > now) {
-        const daysRemaining = Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-        if (daysRemaining > 30) {
-          return {
-            success: false,
-            error: `Early renewal is locked. Renewal window opens 30 days before expiration (${daysRemaining} days remaining).`,
-          };
+      // Rule 4: Block early renewals when > 30 days remain on an active subscription
+      if (member.subscription && member.subscription.status === "ACTIVE") {
+        const now = new Date();
+        const end = new Date(member.subscription.endDate);
+        if (end > now) {
+          const daysRemaining = Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+          if (daysRemaining > 30) {
+            return {
+              error: `Early renewal is locked. Renewal window opens 30 days before expiration (${daysRemaining} days remaining).`,
+            };
+          }
         }
       }
-    }
 
-    const plan = await prisma.plan.findUnique({ where: { id: planId } });
-    if (!plan || !plan.isActive) {
-      return { success: false, error: "Plan not found or inactive." };
-    }
+      const plan = await tx.plan.findUnique({ where: { id: planId } });
+      if (!plan || !plan.isActive) {
+        return { error: "Plan not found or inactive." as const };
+      }
 
-    if (tenantId && plan.tenantId && plan.tenantId !== tenantId) {
-      return { success: false, error: "Forbidden: Plan does not belong to this gym." };
-    }
+      if (plan.tenantId && plan.tenantId !== tenantId) {
+        return { error: "Forbidden: Plan does not belong to this gym." as const };
+      }
 
-    const activeBranchId = branchId || member.user.branchId;
-    if (!activeBranchId) {
-      return { success: false, error: "Please select a branch first." };
-    }
+      const activeBranchId = branchId || member.user.branchId;
+      if (!activeBranchId) {
+        return { error: "Please select a branch first." as const };
+      }
 
-    const branch = await prisma.branch.findUnique({ where: { id: activeBranchId } });
-    if (!branch || (tenantId && branch.tenantId && branch.tenantId !== tenantId)) {
-      return { success: false, error: "Invalid branch selected." };
-    }
+      const branch = await tx.branch.findUnique({ where: { id: activeBranchId } });
+      if (!branch || branch.tenantId !== tenantId) {
+        return { error: "Invalid branch selected." as const };
+      }
 
-    await withTenantRLS(tenantId || "SUPER_ADMIN_BYPASS", async (tx) => {
       if (!member.user.branchId && branchId) {
         await tx.user.update({
-          where: { id: session.user.id },
+          where: { id: ctx.userId },
           data: { branchId },
         });
       }
@@ -132,7 +126,7 @@ export async function subscribeToPlan({
 
       await tx.auditLog.create({
         data: {
-          userId: session.user.id,
+          userId: ctx.userId,
           tenantId,
           action: "UPGRADE",
           entityType: "SUBSCRIPTION",
@@ -140,13 +134,17 @@ export async function subscribeToPlan({
           newValue: { plan: plan.name, amount: Number(plan.price) },
         },
       });
+
+      return { memberId: member.id };
     });
 
-    if (tenantId) {
-      await triggerRealtimeEvent(`private-tenant-${tenantId}`, "payment:updated", {
-        memberId: member.id,
-      });
+    if ("error" in outcome) {
+      return { success: false, error: outcome.error };
     }
+
+    await triggerRealtimeEvent(`private-tenant-${tenantId}`, "payment:updated", {
+      memberId: outcome.memberId,
+    });
 
     revalidatePath("/member");
     revalidatePath("/super-admin/audit-logs");
@@ -158,22 +156,23 @@ export async function subscribeToPlan({
 }
 
 export async function getMemberSubscriptionDetails() {
-  const session = await auth();
-  if (!session?.user?.id) return { success: false, error: "Not authenticated" };
-
   try {
-    const member = await prisma.member.findUnique({
-      where: { userId: session.user.id },
-      include: {
-        subscription: {
-          include: { plan: true },
+    const ctx = await requireActionContext(["MEMBER"]);
+
+    const member = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.member.findFirst({
+        where: { userId: ctx.userId, tenantId: ctx.tenantId! },
+        include: {
+          subscription: {
+            include: { plan: true },
+          },
+          payments: {
+            orderBy: { createdAt: "desc" },
+            take: 50,
+          },
         },
-        payments: {
-          orderBy: { createdAt: "desc" },
-          take: 50,
-        },
-      },
-    });
+      }),
+    );
 
     if (!member) return { success: false, error: "Member profile not found" };
 

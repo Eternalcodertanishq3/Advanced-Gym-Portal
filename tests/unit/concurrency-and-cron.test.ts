@@ -11,13 +11,19 @@ const mockCookieDelete = jest.fn();
 const mockUserFindUnique = jest.fn();
 const mockUserUpdate = jest.fn();
 const mockUserUpdateMany = jest.fn();
-const mockMemberFindUnique = jest.fn();
+const mockMemberFindFirst = jest.fn();
 const mockPlanFindUnique = jest.fn();
-const mockPaymentFindUnique = jest.fn();
+const mockPaymentFindFirst = jest.fn();
+const mockSubscriptionFindUnique = jest.fn();
+const mockSubscriptionUpsert = jest.fn();
+const mockPaymentCreate = jest.fn();
+const mockMemberUpdate = jest.fn();
+const mockQueryRaw = jest.fn();
 
 const mockAuth = jest.fn();
 const mockWithTenantRLS = jest.fn();
 const mockRazorpayOrdersFetch = jest.fn();
+const mockRazorpayPaymentsFetch = jest.fn();
 const mockProcessOverdueSuspensions = jest.fn();
 
 jest.mock("next/headers", () => ({
@@ -41,14 +47,21 @@ jest.mock("@/lib/prisma", () => {
       updateMany: (...args: any[]) => mockUserUpdateMany(...args),
     },
     member: {
-      findUnique: (...args: any[]) => mockMemberFindUnique(...args),
+      findFirst: (...args: any[]) => mockMemberFindFirst(...args),
+      update: (...args: any[]) => mockMemberUpdate(...args),
     },
     plan: {
       findUnique: (...args: any[]) => mockPlanFindUnique(...args),
     },
     payment: {
-      findUnique: (...args: any[]) => mockPaymentFindUnique(...args),
+      findFirst: (...args: any[]) => mockPaymentFindFirst(...args),
+      create: (...args: any[]) => mockPaymentCreate(...args),
     },
+    subscription: {
+      findUnique: (...args: any[]) => mockSubscriptionFindUnique(...args),
+      upsert: (...args: any[]) => mockSubscriptionUpsert(...args),
+    },
+    $queryRaw: (...args: any[]) => mockQueryRaw(...args),
   };
   return {
     __esModule: true,
@@ -71,6 +84,9 @@ jest.mock("@/lib/razorpay", () => ({
     orders: {
       create: jest.fn(),
       fetch: (...args: any[]) => mockRazorpayOrdersFetch(...args),
+    },
+    payments: {
+      fetch: (...args: any[]) => mockRazorpayPaymentsFetch(...args),
     },
   },
 }));
@@ -96,6 +112,47 @@ import { verify2FAOtp } from "../../src/actions/auth/two-factor-actions";
 import { verifyHmacToken } from "../../src/lib/action-utils";
 import { verifyPaymentSignature } from "../../src/actions/member/billing-actions";
 import { GET as cronGET } from "../../src/app/api/cron/route";
+
+function setupMemberSessionAndRLS(memberSub: any = null) {
+  mockAuth.mockResolvedValue({
+    user: { id: "u_mem", role: "MEMBER", tenantId: "t1", branchId: "b1" },
+  });
+  mockUserFindUnique.mockResolvedValue({
+    id: "u_mem",
+    role: "MEMBER",
+    status: "ACTIVE",
+    branchId: "b1",
+    deletedAt: null,
+    tenantId: "t1",
+    tenant: { id: "t1", isActive: true, saasStatus: "ACTIVE" },
+  });
+  const tx = {
+    member: {
+      findFirst: (...args: any[]) => mockMemberFindFirst(...args),
+      update: (...args: any[]) => mockMemberUpdate(...args),
+    },
+    plan: {
+      findUnique: (...args: any[]) => mockPlanFindUnique(...args),
+    },
+    payment: {
+      findFirst: (...args: any[]) => mockPaymentFindFirst(...args),
+      create: (...args: any[]) => mockPaymentCreate(...args),
+    },
+    subscription: {
+      findUnique: (...args: any[]) => mockSubscriptionFindUnique(...args),
+      upsert: (...args: any[]) => mockSubscriptionUpsert(...args),
+    },
+    $queryRaw: (...args: any[]) => mockQueryRaw(...args),
+  };
+  mockWithTenantRLS.mockImplementation(async (_scope: string, cb: (t: any) => Promise<any>) =>
+    cb(tx),
+  );
+  mockMemberFindFirst.mockResolvedValue({
+    id: "m1",
+    user: { tenantId: "t1", branchId: "b1" },
+    subscription: memberSub,
+  });
+}
 
 describe("Production Hardening — Real Module Unit Tests", () => {
   const originalEnv = { ...process.env };
@@ -143,7 +200,7 @@ describe("Production Hardening — Real Module Unit Tests", () => {
     });
   });
 
-  describe("2. 2FA OTP Verification & Attempt Lockout", () => {
+  describe("2. 2FA OTP Verification & Atomic CAS Attempt Lockout", () => {
     it("rejects non-6-digit OTPs before querying DB", async () => {
       const res = await verify2FAOtp("user@gym.test", "12ab");
       expect(res.success).toBe(false);
@@ -151,36 +208,38 @@ describe("Production Hardening — Real Module Unit Tests", () => {
       expect(mockUserFindUnique).not.toHaveBeenCalled();
     });
 
-    it("invalidates OTP after 5th failed verification attempt", async () => {
+    it("atomically invalidates OTP after 5th failed verification attempt via CAS updateMany", async () => {
       const realHash = crypto.createHash("sha256").update("654321").digest("hex");
       mockUserFindUnique.mockResolvedValue({
         id: "u_2fa",
-        email: "user@gym.test",
+        email: "user_lock@gym.test",
         twoFactorCode: `${realHash}:4`,
         twoFactorExpires: new Date(Date.now() + 60_000),
         deletedAt: null,
       });
+      mockUserUpdateMany.mockResolvedValue({ count: 1 });
 
-      const res = await verify2FAOtp("user@gym.test", "000000");
+      const res = await verify2FAOtp("user_lock@gym.test", "000000");
       expect(res.success).toBe(false);
-      expect(mockUserUpdate).toHaveBeenCalledWith({
-        where: { id: "u_2fa" },
+      expect(mockUserUpdateMany).toHaveBeenCalledWith({
+        where: { id: "u_2fa", twoFactorCode: `${realHash}:4` },
         data: { twoFactorCode: null, twoFactorExpires: null },
       });
     });
 
-    it("issues a single-use server-signed proof token & DB nonce on valid OTP", async () => {
+    it("issues a single-use server-signed proof token & DB nonce via atomic CAS on valid OTP", async () => {
       const otp = "654321";
       const realHash = crypto.createHash("sha256").update(otp).digest("hex");
       mockUserFindUnique.mockResolvedValue({
         id: "u_2fa",
-        email: "user@gym.test",
+        email: "user_ok@gym.test",
         twoFactorCode: `${realHash}:0`,
         twoFactorExpires: new Date(Date.now() + 60_000),
         deletedAt: null,
       });
+      mockUserUpdateMany.mockResolvedValue({ count: 1 });
 
-      const res = await verify2FAOtp("user@gym.test", otp);
+      const res = await verify2FAOtp("user_ok@gym.test", otp);
       expect(res.success).toBe(true);
       expect(res.verificationToken).toBeDefined();
 
@@ -199,18 +258,26 @@ describe("Production Hardening — Real Module Unit Tests", () => {
     });
   });
 
-  describe("3. Billing Signature Verification, Plan-Swap Guard & Rule 4 Renewal Lock", () => {
-    it("blocks early renewal when active subscription has > 30 days remaining (AGENTS.md Rule 4)", async () => {
-      mockAuth.mockResolvedValue({
-        user: { id: "u_mem", tenantId: "t1", branchId: "b1" },
+  describe("3. Billing Signature Verification, Capture Check, No Mock Fallback & Rule 4", () => {
+    it("fails closed when Razorpay keys are unset (no mock_key_secret fallback)", async () => {
+      delete process.env.RAZORPAY_KEY_SECRET;
+      setupMemberSessionAndRLS(null);
+
+      const res = await verifyPaymentSignature({
+        razorpay_order_id: "order_1",
+        razorpay_payment_id: "pay_1",
+        razorpay_signature: "anything",
+        planId: "plan_gold",
       });
-      mockMemberFindUnique.mockResolvedValue({
-        id: "m1",
-        user: { tenantId: "t1", branchId: "b1" },
-        subscription: {
-          status: "ACTIVE",
-          endDate: new Date(Date.now() + 45 * 24 * 60 * 60 * 1000),
-        },
+
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("not configured");
+    });
+
+    it("blocks early renewal when active subscription has > 30 days remaining (AGENTS.md Rule 4)", async () => {
+      setupMemberSessionAndRLS({
+        status: "ACTIVE",
+        endDate: new Date(Date.now() + 45 * 24 * 60 * 60 * 1000),
       });
 
       const res = await verifyPaymentSignature({
@@ -225,14 +292,7 @@ describe("Production Hardening — Real Module Unit Tests", () => {
     });
 
     it("rejects plan-swap attack when Razorpay order notes.planId differs from client planId", async () => {
-      mockAuth.mockResolvedValue({
-        user: { id: "u_mem", tenantId: "t1", branchId: "b1" },
-      });
-      mockMemberFindUnique.mockResolvedValue({
-        id: "m1",
-        user: { tenantId: "t1", branchId: "b1" },
-        subscription: null,
-      });
+      setupMemberSessionAndRLS(null);
 
       const orderId = "order_cheap";
       const paymentId = "pay_123";
@@ -244,7 +304,13 @@ describe("Production Hardening — Real Module Unit Tests", () => {
       mockRazorpayOrdersFetch.mockResolvedValue({
         id: orderId,
         amount: 50000,
-        notes: { memberId: "m1", planId: "plan_basic" },
+        notes: { memberId: "m1", tenantId: "t1", planId: "plan_basic" },
+      });
+      mockRazorpayPaymentsFetch.mockResolvedValue({
+        id: paymentId,
+        order_id: orderId,
+        status: "captured",
+        amount: 50000,
       });
 
       const res = await verifyPaymentSignature({
@@ -256,6 +322,39 @@ describe("Production Hardening — Real Module Unit Tests", () => {
 
       expect(res.success).toBe(false);
       expect(res.error).toContain("Plan mismatch");
+    });
+
+    it("rejects payments that are authorized/failed and not captured", async () => {
+      setupMemberSessionAndRLS(null);
+
+      const orderId = "order_unpaid";
+      const paymentId = "pay_auth_only";
+      const sig = crypto
+        .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET!)
+        .update(`${orderId}|${paymentId}`)
+        .digest("hex");
+
+      mockRazorpayOrdersFetch.mockResolvedValue({
+        id: orderId,
+        amount: 50000,
+        notes: { memberId: "m1", tenantId: "t1", planId: "plan_basic" },
+      });
+      mockRazorpayPaymentsFetch.mockResolvedValue({
+        id: paymentId,
+        order_id: orderId,
+        status: "authorized",
+        amount: 50000,
+      });
+
+      const res = await verifyPaymentSignature({
+        razorpay_order_id: orderId,
+        razorpay_payment_id: paymentId,
+        razorpay_signature: sig,
+        planId: "plan_basic",
+      });
+
+      expect(res.success).toBe(false);
+      expect(res.error).toContain("not been captured");
     });
   });
 

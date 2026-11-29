@@ -247,6 +247,13 @@ export function Topbar({ user }: TopbarProps) {
   };
 
   const handleLogout = async () => {
+    try {
+      window.localStorage.removeItem("gf_remembered_email");
+      window.localStorage.removeItem("members-search-presets");
+      window.localStorage.removeItem("gymflow-currency");
+    } catch {
+      // Ignore storage cleanup errors
+    }
     logout();
     await signOut({ callbackUrl: "/login" });
   };

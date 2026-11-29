@@ -51,8 +51,8 @@ const formSchema = z.object({
     "AEROBICS",
   ]),
   trainerId: z.string().min(1, "Please select a trainer."),
-  capacity: z.coerce.number().min(1, "Capacity must be at least 1."),
-  duration: z.coerce.number().min(15, "Duration must be at least 15 minutes."),
+  capacity: z.coerce.number<number>().min(1, "Capacity must be at least 1."),
+  duration: z.coerce.number<number>().min(15, "Duration must be at least 15 minutes."),
 });
 
 export default function NewClassPage() {

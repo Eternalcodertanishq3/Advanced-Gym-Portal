@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractClientIp, readBoundedText } from "@/lib/action-utils";
 import { rateLimit } from "@/lib/rate-limit";
 import { logger } from "@/lib/logger";
 import { ClientErrorLogSchema } from "@/lib/validators";
@@ -11,22 +12,16 @@ const MAX_LOG_ERROR_BYTES = 16 * 1024; // 16KB
  */
 export async function POST(req: Request) {
   try {
-    // 1. Rate Limiting (First proxy hop IP)
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
+    // 1. Rate Limiting (Platform-verified IP)
+    const ip = extractClientIp(req.headers);
     const limiter = await rateLimit(`api:log-error:${ip}`, 15, 60);
     if (!limiter.success) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
 
-    // 2. Enforce body size cap
-    const contentLength = Number(req.headers.get("content-length") || "0");
-    if (contentLength > MAX_LOG_ERROR_BYTES) {
-      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
-    }
-
-    const rawText = await req.text();
-    if (rawText.length > MAX_LOG_ERROR_BYTES) {
+    // 2. Enforce streaming body size cap (blocks chunked encoding bypass)
+    const rawText = await readBoundedText(req, MAX_LOG_ERROR_BYTES);
+    if (rawText === null) {
       return NextResponse.json({ error: "Payload too large" }, { status: 413 });
     }
 

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma, runWithTenantContext } from "@/lib/prisma";
-import { verifyActiveSession } from "@/lib/action-utils";
+import { requireActionContext, extractClientIp, readBoundedBuffer } from "@/lib/action-utils";
 import { ImportMemberRowSchema } from "@/lib/validators";
 import { bulkImportMembers, ImportMemberData } from "@/actions/admin/member-import-actions";
 import Papa from "papaparse";
@@ -14,29 +14,21 @@ import { Gender } from "@prisma/client";
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_IMPORT_ROWS = 2000;
 
-function getClientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (!forwarded) return "anonymous";
-  return forwarded.split(",")[0].trim() || "anonymous";
-}
-
 export async function POST(req: Request) {
   try {
-    // 1. Live Auth & Role Check
-    let liveUser: Awaited<ReturnType<typeof verifyActiveSession>>;
+    // 1. Live Auth, Role & Tenant Check
+    let ctx: Awaited<ReturnType<typeof requireActionContext>>;
     try {
-      liveUser = await verifyActiveSession();
+      ctx = await requireActionContext(["ADMIN", "SUPER_ADMIN"]);
     } catch {
       return NextResponse.json({ error: "Unauthorized access" }, { status: 401 });
     }
 
-    if (liveUser.role !== "ADMIN" && liveUser.role !== "SUPER_ADMIN") {
-      return NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 });
-    }
-
-    // 2. Rate Limiting (User + IP scoped)
-    const ip = getClientIp(req);
-    const limiter = await rateLimit(`api:import:${liveUser.id}:${ip}`, 3, 60);
+    // 2. Fail-closed Rate Limiting (User + IP scoped)
+    const ip = extractClientIp(req.headers);
+    const limiter = await rateLimit(`api:import:${ctx.userId}:${ip}`, 3, 60, {
+      failClosed: true,
+    });
     if (!limiter.success) {
       return NextResponse.json(
         { error: "Too many requests. Please try again later." },
@@ -44,12 +36,15 @@ export async function POST(req: Request) {
       );
     }
 
-    const contentLength = Number(req.headers.get("content-length") || "0");
-    if (contentLength > MAX_IMPORT_BYTES) {
+    // Streaming byte limit prevents chunked encoding OOM bypass
+    const boundedBody = await readBoundedBuffer(req, MAX_IMPORT_BYTES + 128 * 1024);
+    if (!boundedBody) {
       return NextResponse.json({ error: "Payload exceeds 5MB import limit" }, { status: 413 });
     }
 
-    const formData = await req.formData();
+    const formData = await new Response(new Uint8Array(boundedBody), {
+      headers: { "content-type": req.headers.get("content-type") || "" },
+    }).formData();
     const file = formData.get("file") as File | null;
     const branchId = formData.get("branchId") as string | null;
 
@@ -84,7 +79,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Target branch not found" }, { status: 404 });
     }
 
-    if (liveUser.role !== "SUPER_ADMIN" && branch.tenantId !== liveUser.tenantId) {
+    if (ctx.role !== "SUPER_ADMIN" && branch.tenantId !== ctx.tenantId) {
       return NextResponse.json(
         { error: "Forbidden: Cannot import into another tenant's branch" },
         { status: 403 },
@@ -128,7 +123,7 @@ export async function POST(req: Request) {
 
       const check = ImportMemberRowSchema.safeParse(candidate);
       if (!check.success) {
-        validationErrors.push(`Row ${idx + 1}: ${check.error.errors[0].message}`);
+        validationErrors.push(`Row ${idx + 1}: ${check.error.issues[0].message}`);
         return;
       }
 

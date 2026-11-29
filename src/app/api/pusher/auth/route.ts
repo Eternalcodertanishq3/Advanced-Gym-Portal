@@ -3,6 +3,30 @@ import { verifyActiveSession } from "@/lib/action-utils";
 import { pusherServer } from "@/lib/pusher-server";
 import { rateLimit } from "@/lib/rate-limit";
 
+function getPusherClientIp(headersLike: Headers): string {
+  const realIp = headersLike.get("x-real-ip");
+  if (realIp) {
+    const clean = realIp
+      .trim()
+      .replace(/[^a-zA-Z0-9.:_-]/g, "")
+      .slice(0, 64);
+    if (clean) return clean;
+  }
+  const forwarded = headersLike.get("x-forwarded-for");
+  if (forwarded) {
+    const hops = forwarded
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rightmost = hops[hops.length - 1];
+    if (rightmost) {
+      const clean = rightmost.replace(/[^a-zA-Z0-9.:_-]/g, "").slice(0, 64);
+      if (clean) return clean;
+    }
+  }
+  return "anonymous";
+}
+
 /**
  * ═══════════════════════════════════════════════════════════════
  * 🦅 GymFlow SaaS — Pusher Private & Presence Channel Authorization
@@ -30,9 +54,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const forwarded = req.headers.get("x-forwarded-for");
-    const ip = forwarded ? forwarded.split(",")[0].trim() : "anonymous";
-    const limiter = await rateLimit(`api:pusher:auth:${liveUser.id}:${ip}`, 60, 60);
+    const ip = getPusherClientIp(req.headers);
+    const limiter = await rateLimit(`api:pusher:auth:${liveUser.id}:${ip}`, 60, 60, {
+      failClosed: true,
+    });
     if (!limiter.success) {
       return NextResponse.json({ error: "Too many authorization requests" }, { status: 429 });
     }

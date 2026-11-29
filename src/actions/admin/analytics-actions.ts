@@ -1,7 +1,7 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { getBranchContext, ensureSuperAdmin } from "@/lib/action-utils";
+import { getBranchContext, ensureSuperAdmin, requireActionContext } from "@/lib/action-utils";
 import { Prisma } from "@prisma/client";
 
 export async function getDashboardStats() {
@@ -17,8 +17,18 @@ export async function getDashboardStats() {
     );
     const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    const { branchId, role, user } = await getBranchContext();
-    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+      "WORKER",
+    ]);
+    const { branchId } = await getBranchContext();
+    const role = ctx.role;
+    const user = ctx.user;
+    const tenantFilter = role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {};
     const branchFilter = branchId ? { branchId } : {};
     const userBranchFilter = branchId ? { user: { branchId } } : {};
 
@@ -51,8 +61,9 @@ export async function getDashboardStats() {
       prisma.trainer.count({
         where: {
           isActive: true,
+          ...tenantFilter,
           user: {
-            ...(role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {}),
+            ...tenantFilter,
             ...(branchId ? { branchId } : {}),
           },
         },
@@ -201,8 +212,18 @@ export async function getAnalyticsChartsData() {
     const sixMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-    const { branchId, role, user } = await getBranchContext();
-    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+      "WORKER",
+    ]);
+    const { branchId } = await getBranchContext();
+    const role = ctx.role;
+    const user = ctx.user;
+    const tenantFilter = role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {};
     const branchFilter = branchId ? { branchId } : {};
 
     const [
@@ -341,10 +362,18 @@ export async function getAnalyticsChartsData() {
 
 export async function getDashboardActivity() {
   try {
-    const { branchId, role, user } = await getBranchContext();
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+      "WORKER",
+    ]);
+    const { branchId } = await getBranchContext();
     const where: any = {};
-    if (role !== "SUPER_ADMIN" && user.tenantId) {
-      where.tenantId = user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
     if (branchId) {
       where.user = { branchId };
@@ -386,8 +415,18 @@ export async function getDashboardSchedules() {
   try {
     const now = new Date();
     const today = now.getDay();
-    const { branchId, role, user } = await getBranchContext();
-    const tenantFilter = role !== "SUPER_ADMIN" && user.tenantId ? { tenantId: user.tenantId } : {};
+    const ctx = await requireActionContext([
+      "SUPER_ADMIN",
+      "ADMIN",
+      "MANAGER",
+      "RECEPTIONIST",
+      "TRAINER",
+      "WORKER",
+    ]);
+    const { branchId } = await getBranchContext();
+    const role = ctx.role;
+    const user = ctx.user;
+    const tenantFilter = role !== "SUPER_ADMIN" ? { tenantId: ctx.tenantId! } : {};
     const branchFilter = branchId ? { branchId } : {};
 
     const classes = await prisma.gymClass.findMany({

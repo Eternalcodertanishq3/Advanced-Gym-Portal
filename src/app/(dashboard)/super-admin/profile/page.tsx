@@ -22,7 +22,7 @@ import { getDashboardStats } from "@/actions/super-admin/dashboard-actions";
 
 export default async function SuperAdminProfilePage() {
   const session = await auth();
-  if (!session?.user) redirect("/login");
+  if (!session?.user || session.user.role !== "SUPER_ADMIN") redirect("/login");
 
   // Fetch full user data and system stats in parallel
   const [user, dashboardData] = await Promise.all([

@@ -346,9 +346,10 @@ export function KioskClient() {
               <div className="flex flex-col items-center space-y-6 text-center">
                 <div className="relative">
                   <div className="h-32 w-32 overflow-hidden rounded-full border-4 border-brand-orange">
-                    {member.user.avatar ? (
+                    {typeof member.user.avatar === "string" &&
+                    /^(https?:\/\/|\/)/i.test(member.user.avatar.trim()) ? (
                       <img
-                        src={member.user.avatar}
+                        src={member.user.avatar.trim()}
                         alt="Avatar"
                         className="h-full w-full object-cover"
                       />

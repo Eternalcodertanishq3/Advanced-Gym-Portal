@@ -22,8 +22,8 @@ const DEFAULT_TENANT_DETAILS: TenantDetails = {
 
 /**
  * Resolves the active Tenant's metadata dynamically on the server from
- * AsyncLocalStorage tenant context and middleware-injected request headers.
- * Safe fallback during build operations or offline CLI tasks.
+ * verified AsyncLocalStorage / HMAC-signed tenant context or authenticated session.
+ * Never trusts raw unverified `x-tenant-id` headers.
  */
 export async function getTenantDetails(explicitTenantId?: string | null): Promise<TenantDetails> {
   let resolvedId: string | null = explicitTenantId ?? null;
@@ -34,27 +34,20 @@ export async function getTenantDetails(explicitTenantId?: string | null): Promis
       resolvedId = (await resolveTenantId()) || null;
     }
 
-    const { headers } = require("next/headers");
-    const headersList = await headers();
-    const headerTenantId = headersList.get("x-tenant-id") || null;
+    if (!resolvedId && typeof window === "undefined") {
+      try {
+        const { auth } = await import("@/auth");
+        const session = await auth();
+        resolvedId = session?.user?.tenantId ?? null;
+      } catch {
+        // Safe fallback outside auth/request context
+      }
+    }
 
-    const details: TenantDetails = {
-      id: resolvedId ?? headerTenantId,
-      subdomain: headersList.get("x-tenant-subdomain") || null,
-      name: headersList.get("x-tenant-name") || DEFAULT_TENANT_DETAILS.name,
-      logo: headersList.get("x-tenant-logo") || DEFAULT_TENANT_DETAILS.logo,
-      currency: headersList.get("x-tenant-currency") || DEFAULT_TENANT_DETAILS.currency,
-      locale: headersList.get("x-tenant-locale") || DEFAULT_TENANT_DETAILS.locale,
-    };
-
-    if (
-      details.id &&
-      details.name === DEFAULT_TENANT_DETAILS.name &&
-      typeof window === "undefined"
-    ) {
+    if (resolvedId && typeof window === "undefined") {
       const { prisma } = await import("@/lib/prisma");
       const tenant = await prisma.tenant.findUnique({
-        where: { id: details.id },
+        where: { id: resolvedId },
         select: { id: true, subdomain: true, name: true, logo: true, currency: true, locale: true },
       });
       if (tenant) {
@@ -69,7 +62,10 @@ export async function getTenantDetails(explicitTenantId?: string | null): Promis
       }
     }
 
-    return details;
+    return {
+      ...DEFAULT_TENANT_DETAILS,
+      id: resolvedId,
+    };
   } catch {
     return {
       ...DEFAULT_TENANT_DETAILS,

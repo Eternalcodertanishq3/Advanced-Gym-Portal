@@ -1,15 +1,16 @@
 "use server";
 
-import { auth } from "@/auth";
+import { requireActionContext } from "@/lib/action-utils";
 import { hasPermission } from "@/lib/permissions";
-import { prisma } from "@/lib/prisma";
+import { withTenantRLS } from "@/lib/rls";
 
 export async function getAttendanceHeatmapData(year: number, month: number) {
-  const session = await auth();
-  if (!session?.user?.id || !hasPermission(session.user.role, "view:members")) {
-    return { success: false, error: "Unauthorized" };
-  }
   try {
+    const ctx = await requireActionContext();
+    if (!hasPermission(ctx.role, "view:members")) {
+      return { success: false, error: "Unauthorized" };
+    }
+
     const startDate = new Date(Date.UTC(year, month, 1));
     const endDate = new Date(Date.UTC(year, month + 1, 0, 23, 59, 59));
 
@@ -21,17 +22,19 @@ export async function getAttendanceHeatmapData(year: number, month: number) {
       deletedAt: null,
     };
 
-    if (session.user.role !== "SUPER_ADMIN" && session.user.tenantId) {
-      where.tenantId = session.user.tenantId;
+    if (ctx.role !== "SUPER_ADMIN") {
+      where.tenantId = ctx.tenantId!;
     }
 
-    const attendances = await prisma.attendance.groupBy({
-      by: ["date"],
-      where,
-      _count: {
-        _all: true,
-      },
-    });
+    const attendances = await withTenantRLS(ctx.rlsScope, (tx) =>
+      tx.attendance.groupBy({
+        by: ["date"],
+        where,
+        _count: {
+          _all: true,
+        },
+      }),
+    );
 
     const data = attendances.map((a) => {
       const count = a._count._all;
